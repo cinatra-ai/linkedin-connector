@@ -41,6 +41,15 @@ const TOOL_META: Record<string, { description: string; inputSchema: z.ZodTypeAny
 const OUTWARD_TOOL_NAMES = new Set(["linkedin_post_publish"]);
 const OUTWARD = { outward: {} };
 
+// cinatra#5102: a registration states how the chat shows a call of the tool as
+// a step. `linkedin_post_publish` declares the label the chat shows when a call
+// completes. It is presentation only: the model sees and calls the tool as
+// before, and the field grants and refuses nothing. Spread from a constant so
+// an SDK config type without the field still accepts it.
+const CHAT_STEPS: Record<string, { chatStep: { label?: string; hidden?: boolean } }> = {
+  "linkedin_post_publish": { chatStep: { label: "LinkedIn post published" } },
+};
+
 export function registerLinkedInPrimitives(
   server: ExtensionMcpToolServer,
   resolveActor?: ConnectorActorResolver,
@@ -56,6 +65,7 @@ export function registerLinkedInPrimitives(
         description: meta.description,
         inputSchema: meta.inputSchema,
         ...(OUTWARD_TOOL_NAMES.has(name) ? OUTWARD : {}),
+        ...(CHAT_STEPS[name] ?? {}),
       },
       async (input: unknown): Promise<ExtensionMcpToolResult> => {
         // Build the actor SERVER-SIDE from the host-provided resolver; never
