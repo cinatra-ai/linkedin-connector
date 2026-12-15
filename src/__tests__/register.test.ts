@@ -133,6 +133,14 @@ describe("register(ctx) — provider registrations + deps binding (cinatra#975 W
     expect(resolveProviders).not.toHaveBeenCalled();
   });
 
+  it("registers its connection and its publish road only, no writer of post drafts (cinatra-ai/cinatra#4529)", () => {
+    const { registerProvider } = activateWithServices({});
+    expect(registerProvider.mock.calls.map(([capability]) => capability)).toEqual([
+      "social-post",
+      "@cinatra-ai/host:linkedin-connection",
+    ]);
+  });
+
   it("deps route through the connector-owned client: config-backed rows, token-STRIPPED", async () => {
     const store: Record<string, unknown> = { linkedin: { accounts: [STORED_ACCOUNT] } };
     activateWithServices({
