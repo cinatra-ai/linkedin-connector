@@ -92,7 +92,8 @@
     ],
     "sdkAbiRange": "^2",
     "providerConfigKey": "cinatra-linkedin",
-    "consumes": []
+    "consumes": [],
+    "mcpPrimitivePrefixes": ["linkedin_"]
   },
   "scripts": {
     "test": "vitest run",
