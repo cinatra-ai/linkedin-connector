@@ -41,6 +41,23 @@ const TOOL_META: Record<string, { description: string; inputSchema: z.ZodTypeAny
 const OUTWARD_TOOL_NAMES = new Set(["linkedin_post_publish"]);
 const OUTWARD = { outward: {} };
 
+// cinatra#4515: the other three tools state the opposite, `outward: "none"`.
+// `linkedin_status` reports the connection status, `linkedin_accounts_list`
+// returns the account rows this instance has stored (without their tokens) and
+// `linkedin_destinations_list` returns the publishing destinations of those
+// rows or of the saved connections; none of them calls LinkedIn or changes
+// anything there. The statement lets the host tell "does not act outward" from
+// "nothing stated". It is a statement, not a permission: the host still decides
+// the tool by its own rules. A host older than SDK ABI 2.9.0 cannot read the
+// value and holds the tool during an agent run. Spread from a constant like
+// `outward` above.
+const NO_OUTWARD_TOOL_NAMES = new Set([
+  "linkedin_status",
+  "linkedin_accounts_list",
+  "linkedin_destinations_list",
+]);
+const NO_OUTWARD = { outward: "none" as const };
+
 // cinatra#5102: a registration states how the chat shows a call of the tool as
 // a step. `linkedin_post_publish` declares the label the chat shows when a call
 // completes. It is presentation only: the model sees and calls the tool as
@@ -65,6 +82,7 @@ export function registerLinkedInPrimitives(
         description: meta.description,
         inputSchema: meta.inputSchema,
         ...(OUTWARD_TOOL_NAMES.has(name) ? OUTWARD : {}),
+        ...(NO_OUTWARD_TOOL_NAMES.has(name) ? NO_OUTWARD : {}),
         ...(CHAT_STEPS[name] ?? {}),
       },
       async (input: unknown): Promise<ExtensionMcpToolResult> => {
