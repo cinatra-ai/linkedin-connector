@@ -93,7 +93,9 @@
     "sdkAbiRange": "^2",
     "providerConfigKey": "cinatra-linkedin",
     "consumes": [],
-    "mcpPrimitivePrefixes": ["linkedin_"]
+    "mcpPrimitivePrefixes": ["linkedin_"],
+    "connectionKeys": ["linkedin"],
+    "uiSurface": "bundled-react"
   },
   "scripts": {
     "test": "vitest run",
