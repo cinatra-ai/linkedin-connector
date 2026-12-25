@@ -3,6 +3,10 @@
 All notable changes to this project are documented here, derived from the
 project's merged pull request and release-tag history.
 
+## Unreleased
+
+- Changed: `cinatra/logo.svg` is now the LinkedIn [in] mark in LinkedIn blue.
+
 ## v0.1.7 — 2026-09-16
 
 - feat(ui): take the `alert` primitive from the host-shared module
