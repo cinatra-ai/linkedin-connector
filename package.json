@@ -95,6 +95,9 @@
     "consumes": [],
     "mcpPrimitivePrefixes": ["linkedin_"],
     "connectionKeys": ["linkedin"],
+    "secretSettingsFields": {
+      "linkedin": ["clientSecret"]
+    },
     "uiSurface": "bundled-react"
   },
   "scripts": {
