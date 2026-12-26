@@ -14,6 +14,7 @@
 import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
 
 import { register } from "../register";
+import type { LinkedInAccountConnection } from "../linkedin-api";
 import {
   getLinkedInDeps,
   registerLinkedInConnector,
@@ -84,6 +85,55 @@ function activateWithServices(
   return { registerProvider, resolveProviders, captured, warn };
 }
 
+function stubLinkedInProfile(name = "Ada Lovelace") {
+  const fetchMock = vi
+    .fn()
+    // userinfo
+    .mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      headers: { get: () => null },
+      json: async () => ({ sub: "m-1", name }),
+      text: async () => "",
+    })
+    // organizationAcls — no managed organizations
+    .mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      headers: { get: () => null },
+      json: async () => ({ elements: [] }),
+      text: async () => "",
+    });
+  vi.stubGlobal("fetch", fetchMock);
+}
+
+const linkedInInput = {
+  connectorKey: "linkedin",
+  providerConfigKey: "cinatra-linkedin",
+  connectionId: "conn-1",
+};
+
+function activateMaterializer(nango = buildNango()) {
+  const store = { linkedin: { accounts: [] as LinkedInAccountConnection[] } };
+  const config = buildConfig(store);
+  const gate = buildGate();
+  const { registerProvider, resolveProviders } = activateWithServices({
+    "@cinatra-ai/host:connector-config": config,
+    "nango-system": nango,
+    "@cinatra-ai/host:instance-connection-gate": gate,
+  });
+  const provider = registerProvider.mock.calls.find(
+    ([capability]) => capability === "nango-connection-materializer",
+  )?.[1];
+  expect(provider?.packageName).toBe("@cinatra-ai/linkedin-connector");
+  const materializer = provider.impl as {
+    materialize(
+      input: typeof linkedInInput & { scope?: "app" | "user"; userId?: string },
+    ): Promise<{ handled: boolean }>;
+  };
+  return { materializer, store, config, gate, nango, resolveProviders };
+}
+
 /** A stored legacy account row CARRYING token material — the published rows
  * must strip it. */
 const STORED_ACCOUNT = {
@@ -133,12 +183,183 @@ describe("register(ctx) — provider registrations + deps binding (cinatra#975 W
     expect(resolveProviders).not.toHaveBeenCalled();
   });
 
-  it("registers its connection and its publish road only, no writer of post drafts (cinatra-ai/cinatra#4529)", () => {
+  it("registers its connection, materializer and publish provider without a post draft writer (cinatra-ai/cinatra#4529)", () => {
     const { registerProvider } = activateWithServices({});
     expect(registerProvider.mock.calls.map(([capability]) => capability)).toEqual([
       "social-post",
       "@cinatra-ai/host:linkedin-connection",
+      "nango-connection-materializer",
     ]);
+  });
+
+  it("materializes a LinkedIn account without invoking the use gate", async () => {
+    const { materializer, store, gate, nango } = activateMaterializer();
+    stubLinkedInProfile();
+
+    await expect(materializer.materialize(linkedInInput)).resolves.toEqual({ handled: true });
+    expect(nango.getNangoConnection).toHaveBeenCalledWith(
+      "cinatra-linkedin",
+      "conn-1",
+      expect.any(Object),
+    );
+    expect(store.linkedin.accounts).toMatchObject([
+      { id: "conn-1", memberId: "m-1", name: "Ada Lovelace" },
+    ]);
+    expect(gate.enforceInstanceConnectionUse).not.toHaveBeenCalled();
+    expect(gate.enforcePerUserInstanceConnectionUse).not.toHaveBeenCalled();
+  });
+
+  it("handles user scope without saving a shared account or reading a token", async () => {
+    const { materializer, store, config, nango } = activateMaterializer();
+    stubLinkedInProfile("Test profile");
+
+    await expect(
+      materializer.materialize({ ...linkedInInput, scope: "user", userId: "user-1" }),
+    ).resolves.toEqual({ handled: true });
+    expect(nango.getNangoConnection).not.toHaveBeenCalled();
+    expect(config.write).not.toHaveBeenCalled();
+    expect(store.linkedin.accounts).toEqual([]);
+  });
+
+  // red-first-pin: saves a shared LinkedIn account for app scope
+  it("saves a shared LinkedIn account for app scope", async () => {
+    const { materializer, store } = activateMaterializer();
+    stubLinkedInProfile("Test profile");
+
+    await expect(
+      materializer.materialize({ ...linkedInInput, scope: "app" }),
+    ).resolves.toEqual({ handled: true });
+    expect(store.linkedin.accounts).toMatchObject([{ id: "conn-1", memberId: "m-1" }]);
+  });
+
+  // red-first-pin: saves a shared LinkedIn account when scope is omitted
+  it("saves a shared LinkedIn account when scope is omitted", async () => {
+    const { materializer, store } = activateMaterializer();
+    stubLinkedInProfile("Test profile");
+
+    await expect(materializer.materialize(linkedInInput)).resolves.toEqual({ handled: true });
+    expect(store.linkedin.accounts).toMatchObject([{ id: "conn-1", memberId: "m-1" }]);
+  });
+
+  it("declines other connectors without resolving host services or writing config", async () => {
+    const { materializer, resolveProviders, config } = activateMaterializer();
+    await expect(
+      materializer.materialize({ ...linkedInInput, connectorKey: "github" }),
+    ).resolves.toEqual({ handled: false });
+    expect(resolveProviders).not.toHaveBeenCalled();
+    expect(config.write).not.toHaveBeenCalled();
+  });
+
+  it("propagates a missing Nango access token error without writing config", async () => {
+    const nango = buildNango({
+      getNangoConnection: vi.fn(async () => ({ credentials: { type: "OAUTH2" } })),
+    });
+    const { materializer, config } = activateMaterializer(nango);
+    await expect(materializer.materialize(linkedInInput)).rejects.toThrow(
+      "Unable to load the LinkedIn access token from Nango.",
+    );
+    expect(config.write).not.toHaveBeenCalled();
+  });
+
+  it("updates the same account and preserves its creation time on a second save", async () => {
+    const { materializer, store } = activateMaterializer();
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      vi.setSystemTime(new Date("2026-01-01T00:00:00Z"));
+      stubLinkedInProfile();
+      await materializer.materialize(linkedInInput);
+      const { id, createdAt } = store.linkedin.accounts[0];
+      expect(createdAt).toBe("2026-01-01T00:00:00.000Z");
+
+      vi.setSystemTime(new Date("2026-01-02T00:00:00Z"));
+      stubLinkedInProfile();
+      await materializer.materialize(linkedInInput);
+      expect(store.linkedin.accounts).toMatchObject([
+        { id, createdAt, updatedAt: "2026-01-02T00:00:00.000Z" },
+      ]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  describe("organization destinations", () => {
+    const member = { id: "m-1", type: "member", name: "Member" };
+    const one = { id: "1", type: "organization", name: "Org One", urn: "urn:li:organization:1" };
+    const two = { id: "2", type: "organization", name: "Org Two", urn: "urn:li:organization:2" };
+
+    function stubOrganizations(options: {
+      list?: "timeout" | "empty";
+      detailFailure?: string;
+      authorizationFailure?: string;
+      denied?: string;
+    } = {}) {
+      vi.stubGlobal("fetch", async (url: string) => {
+        const path = decodeURIComponent(new URL(url).pathname);
+        if (path === "/v2/userinfo") return Response.json({ sub: member.id, name: member.name });
+        if (path === "/v2/organizationAcls") {
+          if (options.list === "timeout") throw new DOMException("Timed out", "TimeoutError");
+          const organizations = options.list === "empty" ? [] : [one, two];
+          return Response.json({ elements: organizations.map(({ urn }) => ({ organization: urn })) });
+        }
+        for (const org of [one, two]) {
+          if (path === `/v2/organizations/${org.id}`) {
+            if (options.detailFailure === org.id) return new Response(null, { status: 503 });
+            return Response.json({ localizedName: org.name });
+          }
+          if (path.startsWith("/rest/organizationAuthorizations/") && path.includes(`organization:${org.urn},`)) {
+            if (options.authorizationFailure === org.id) return new Response(null, { status: 503 });
+            const status = options.denied === org.id ? {} : { "com.linkedin.organization.Approved": {} };
+            return Response.json({ status });
+          }
+        }
+        throw new Error(`Unexpected request ${url}`);
+      });
+    }
+
+    async function saveWithBothOrganizations() {
+      const harness = activateMaterializer();
+      stubOrganizations();
+      await harness.materializer.materialize(linkedInInput);
+      expect(harness.store.linkedin.accounts[0].destinations).toEqual([member, one, two]);
+      return harness;
+    }
+
+    it("keeps both organizations when the list request times out", async () => {
+      const { materializer, store } = await saveWithBothOrganizations();
+      stubOrganizations({ list: "timeout" });
+      await expect(materializer.materialize(linkedInInput)).resolves.toEqual({ handled: true });
+      expect(store.linkedin.accounts[0].destinations).toEqual([member, one, two]);
+    });
+
+    // red-first-pin: removes both organizations when the list is empty
+    it("removes both organizations when the list is empty", async () => {
+      const { materializer, store } = await saveWithBothOrganizations();
+      stubOrganizations({ list: "empty" });
+      await materializer.materialize(linkedInInput);
+      expect(store.linkedin.accounts[0].destinations).toEqual([member]);
+    });
+
+    // red-first-pin: saves only the member when the first list request fails
+    it("saves only the member when the first list request fails", async () => {
+      const { materializer, store } = activateMaterializer();
+      stubOrganizations({ list: "timeout" });
+      await expect(materializer.materialize(linkedInInput)).resolves.toEqual({ handled: true });
+      expect(store.linkedin.accounts[0].destinations).toEqual([member]);
+    });
+
+    it("keeps an organization with unknown authorization and removes a denied one", async () => {
+      const { materializer, store } = await saveWithBothOrganizations();
+      stubOrganizations({ authorizationFailure: one.id, denied: two.id });
+      await materializer.materialize(linkedInInput);
+      expect(store.linkedin.accounts[0].destinations).toEqual([member, one]);
+    });
+
+    it("keeps an organization when its detail request fails", async () => {
+      const { materializer, store } = await saveWithBothOrganizations();
+      stubOrganizations({ detailFailure: one.id });
+      await materializer.materialize(linkedInInput);
+      expect(store.linkedin.accounts[0].destinations).toEqual([member, one, two]);
+    });
   });
 
   it("deps route through the connector-owned client: config-backed rows, token-STRIPPED", async () => {
@@ -320,25 +541,7 @@ describe("register(ctx) — provider registrations + deps binding (cinatra#975 W
     const store: Record<string, unknown> = { linkedin: { accounts: [] } };
     const gate = buildGate();
     const nango = buildNango();
-    const fetchMock = vi
-      .fn()
-      // userinfo
-      .mockResolvedValueOnce({
-        ok: true,
-        status: 200,
-        headers: { get: () => null },
-        json: async () => ({ sub: "m-1", name: "Ada Lovelace" }),
-        text: async () => "",
-      })
-      // organizationAcls — no managed organizations
-      .mockResolvedValueOnce({
-        ok: true,
-        status: 200,
-        headers: { get: () => null },
-        json: async () => ({ elements: [] }),
-        text: async () => "",
-      });
-    vi.stubGlobal("fetch", fetchMock);
+    stubLinkedInProfile();
 
     const { registerProvider } = activateWithServices({
       "@cinatra-ai/host:connector-config": buildConfig(store),
