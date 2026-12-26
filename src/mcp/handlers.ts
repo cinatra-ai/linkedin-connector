@@ -6,6 +6,7 @@ import type { ExtensionPrimitiveRequest } from "@cinatra-ai/sdk-extensions";
 // of importing `@/lib/linkedin-api`. Account rows arrive token-stripped by
 // contract; `publishPost` is the WRITER, reached only through the host's MCP
 // dispatch + actor gating — the identical posture the static import carried.
+import { beforePublish } from "../publish-refusal";
 import { getLinkedInDeps } from "../deps";
 
 export const destinationsSchema = z.object({
@@ -82,8 +83,10 @@ export function createLinkedInPrimitiveHandlers() {
     },
 
     "linkedin_post_publish": async (request: ExtensionPrimitiveRequest<unknown>) => {
-      rejectModelSuppliedUserId(request.input, "linkedin_post_publish");
-      const { accountId, ...rest } = publishPostSchema.parse(request.input);
+      const { accountId, ...rest } = await beforePublish(async () => {
+        rejectModelSuppliedUserId(request.input, "linkedin_post_publish");
+        return publishPostSchema.parse(request.input);
+      });
       return getLinkedInDeps().publishPost({
         ...rest,
         linkedinAccountId: accountId,
