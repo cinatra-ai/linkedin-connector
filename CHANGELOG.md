@@ -7,6 +7,7 @@ project's merged pull request and release-tag history.
 
 - The connector now registers its own Nango materializer to save LinkedIn accounts.
   A personal connection is kept with its person.
+  A failed organization lookup keeps the stored destinations.
 - Changed: `cinatra/logo.svg` is now the LinkedIn [in] mark in LinkedIn blue.
 
 ## v0.1.7 — 2026-09-16

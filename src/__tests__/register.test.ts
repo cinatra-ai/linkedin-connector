@@ -282,6 +282,86 @@ describe("register(ctx) — provider registrations + deps binding (cinatra#975 W
     }
   });
 
+  describe("organization destinations", () => {
+    const member = { id: "m-1", type: "member", name: "Member" };
+    const one = { id: "1", type: "organization", name: "Org One", urn: "urn:li:organization:1" };
+    const two = { id: "2", type: "organization", name: "Org Two", urn: "urn:li:organization:2" };
+
+    function stubOrganizations(options: {
+      list?: "timeout" | "empty";
+      detailFailure?: string;
+      authorizationFailure?: string;
+      denied?: string;
+    } = {}) {
+      vi.stubGlobal("fetch", async (url: string) => {
+        const path = decodeURIComponent(new URL(url).pathname);
+        if (path === "/v2/userinfo") return Response.json({ sub: member.id, name: member.name });
+        if (path === "/v2/organizationAcls") {
+          if (options.list === "timeout") throw new DOMException("Timed out", "TimeoutError");
+          const organizations = options.list === "empty" ? [] : [one, two];
+          return Response.json({ elements: organizations.map(({ urn }) => ({ organization: urn })) });
+        }
+        for (const org of [one, two]) {
+          if (path === `/v2/organizations/${org.id}`) {
+            if (options.detailFailure === org.id) return new Response(null, { status: 503 });
+            return Response.json({ localizedName: org.name });
+          }
+          if (path.startsWith("/rest/organizationAuthorizations/") && path.includes(`organization:${org.urn},`)) {
+            if (options.authorizationFailure === org.id) return new Response(null, { status: 503 });
+            const status = options.denied === org.id ? {} : { "com.linkedin.organization.Approved": {} };
+            return Response.json({ status });
+          }
+        }
+        throw new Error(`Unexpected request ${url}`);
+      });
+    }
+
+    async function saveWithBothOrganizations() {
+      const harness = activateMaterializer();
+      stubOrganizations();
+      await harness.materializer.materialize(linkedInInput);
+      expect(harness.store.linkedin.accounts[0].destinations).toEqual([member, one, two]);
+      return harness;
+    }
+
+    it("keeps both organizations when the list request times out", async () => {
+      const { materializer, store } = await saveWithBothOrganizations();
+      stubOrganizations({ list: "timeout" });
+      await expect(materializer.materialize(linkedInInput)).resolves.toEqual({ handled: true });
+      expect(store.linkedin.accounts[0].destinations).toEqual([member, one, two]);
+    });
+
+    // red-first-pin: removes both organizations when the list is empty
+    it("removes both organizations when the list is empty", async () => {
+      const { materializer, store } = await saveWithBothOrganizations();
+      stubOrganizations({ list: "empty" });
+      await materializer.materialize(linkedInInput);
+      expect(store.linkedin.accounts[0].destinations).toEqual([member]);
+    });
+
+    // red-first-pin: saves only the member when the first list request fails
+    it("saves only the member when the first list request fails", async () => {
+      const { materializer, store } = activateMaterializer();
+      stubOrganizations({ list: "timeout" });
+      await expect(materializer.materialize(linkedInInput)).resolves.toEqual({ handled: true });
+      expect(store.linkedin.accounts[0].destinations).toEqual([member]);
+    });
+
+    it("keeps an organization with unknown authorization and removes a denied one", async () => {
+      const { materializer, store } = await saveWithBothOrganizations();
+      stubOrganizations({ authorizationFailure: one.id, denied: two.id });
+      await materializer.materialize(linkedInInput);
+      expect(store.linkedin.accounts[0].destinations).toEqual([member, one]);
+    });
+
+    it("keeps an organization when its detail request fails", async () => {
+      const { materializer, store } = await saveWithBothOrganizations();
+      stubOrganizations({ detailFailure: one.id });
+      await materializer.materialize(linkedInInput);
+      expect(store.linkedin.accounts[0].destinations).toEqual([member, one, two]);
+    });
+  });
+
   it("deps route through the connector-owned client: config-backed rows, token-STRIPPED", async () => {
     const store: Record<string, unknown> = { linkedin: { accounts: [STORED_ACCOUNT] } };
     activateWithServices({
