@@ -223,9 +223,7 @@ type LinkedInDestinationOption = {
   authorUrn: string;
 };
 
-type LinkedInOrganizationAuthorizationResponse = {
-  status?: Record<string, unknown>;
-};
+type LinkedInOrganizationAuthorization = "approved" | "denied" | "unknown";
 
 export type LinkedInApiClient = ReturnType<typeof createLinkedInApiClient>;
 
@@ -271,11 +269,17 @@ function buildOrganizationUrn(organizationId: string) {
   return `urn:li:organization:${organizationId}`;
 }
 
-function isLinkedInAuthorizationApproved(payload: LinkedInOrganizationAuthorizationResponse | null) {
-  if (!payload?.status || typeof payload.status !== "object" || Array.isArray(payload.status)) {
-    return null;
-  }
-  return Object.keys(payload.status).some((key) => key === "com.linkedin.organization.Approved");
+function readOrganizationAuthorization(payload: unknown): LinkedInOrganizationAuthorization {
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) return "unknown";
+  if (!("status" in payload) || !Object.hasOwn(payload, "status")) return "unknown";
+
+  const { status } = payload;
+  if (!status || typeof status !== "object" || Array.isArray(status)) return "unknown";
+
+  const approved = Object.hasOwn(status, "com.linkedin.organization.Approved");
+  const denied = Object.hasOwn(status, "com.linkedin.organization.Denied");
+  if (approved === denied) return "unknown";
+  return approved ? "approved" : "denied";
 }
 
 function isLinkedInConfigured(settings: LinkedInAPISettings) {
@@ -593,11 +597,11 @@ export function createLinkedInApiClient(host: LinkedInApiHost) {
     }
   }
 
-  async function memberCanCreateOrganicOrganizationPost(input: {
+  async function fetchOrganicOrganizationPostAuthorization(input: {
     accessToken: string;
     memberUrn: string;
     organizationUrn: string;
-  }) {
+  }): Promise<LinkedInOrganizationAuthorization> {
     const encodedImpersonator = encodeURIComponent(input.memberUrn);
     const encodedOrganization = encodeURIComponent(input.organizationUrn);
     const url =
@@ -605,10 +609,10 @@ export function createLinkedInApiClient(host: LinkedInApiHost) {
       `(impersonator:${encodedImpersonator},organization:${encodedOrganization},action:(organizationContentAuthorizationAction:(actionType:ORGANIC_SHARE_CREATE)))`;
 
     try {
-      const payload = await fetchLinkedInJson<LinkedInOrganizationAuthorizationResponse>(url, input.accessToken);
-      return isLinkedInAuthorizationApproved(payload);
+      const payload = await fetchLinkedInJson<unknown>(url, input.accessToken);
+      return readOrganizationAuthorization(payload);
     } catch {
-      return null;
+      return "unknown";
     }
   }
 
@@ -626,13 +630,13 @@ export function createLinkedInApiClient(host: LinkedInApiHost) {
     const authorizedOrganizations = await Promise.all(
       administeredOrganizations.organizations.map(async (organization) => {
         const stored = input.storedOrganizations.find((entry) => entry.id === organization.id);
-        const approved = await memberCanCreateOrganicOrganizationPost({
+        const authorization = await fetchOrganicOrganizationPostAuthorization({
           accessToken: input.accessToken,
           memberUrn,
           organizationUrn: buildOrganizationUrn(organization.id),
         });
-        if (approved === false) return undefined;
-        return approved && organization.type !== null ? organization : stored;
+        if (authorization === "denied") return undefined;
+        return authorization === "approved" && organization.type !== null ? organization : stored;
       }),
     );
 

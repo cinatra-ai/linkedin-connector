@@ -287,7 +287,17 @@ describe("register(ctx) — provider registrations + deps binding (cinatra#975 W
     const one = { id: "1", type: "organization", name: "Org One", urn: "urn:li:organization:1" };
     const two = { id: "2", type: "organization", name: "Org Two", urn: "urn:li:organization:2" };
 
+    // https://learn.microsoft.com/en-us/linkedin/marketing/community-management/organizations/organization-authorizations/organization-authorizations
+    const approved = { "com.linkedin.organization.Approved": {} };
+    const denied = {
+      "com.linkedin.organization.Denied": {
+        reasons: ["ORGANIZATION_INACTIVE", "MEMBER_HAS_INSUFFICIENT_PERMISSIONS_IN_ACCESS_CONTROL"],
+      },
+    };
+
     function stubOrganizations(options: {
+      firstAuthorization?: () => Response;
+      firstOrganizationName?: string;
       memberId?: string;
       list?: "timeout" | "empty" | unknown[];
       detailFailure?: string;
@@ -306,12 +316,13 @@ describe("register(ctx) — provider registrations + deps binding (cinatra#975 W
         for (const org of [one, two]) {
           if (path === `/v2/organizations/${org.id}`) {
             if (options.detailFailure === org.id) return new Response(null, { status: 503 });
-            return Response.json({ localizedName: org.name });
+            const localizedName = org === one ? options.firstOrganizationName ?? org.name : org.name;
+            return Response.json({ localizedName });
           }
           if (path.startsWith("/rest/organizationAuthorizations/") && path.includes(`organization:${org.urn},`)) {
             if (options.authorizationFailure === org.id) return new Response(null, { status: 503 });
-            const status = options.denied === org.id ? {} : { "com.linkedin.organization.Approved": {} };
-            return Response.json({ status });
+            if (org === one && options.firstAuthorization) return options.firstAuthorization();
+            return Response.json({ status: options.denied === org.id ? denied : approved });
           }
         }
         throw new Error(`Unexpected request ${url}`);
@@ -325,6 +336,58 @@ describe("register(ctx) — provider registrations + deps binding (cinatra#975 W
       expect(harness.store.linkedin.accounts[0].destinations).toEqual([member, one, two]);
       return harness;
     }
+
+    const renamed = { ...one, name: "Renamed Org One" };
+    const stored = [member, one, two];
+    const removed = [member, two];
+    const answer = (status: unknown) => () => Response.json({ status });
+    const unexpected = answer({ unexpected: {} });
+    const forbidden = () => Response.json({ status: denied }, { status: 403 });
+
+    it.each([
+      { title: "approval", reply: answer(approved), expected: [member, renamed, two] },
+      { title: "denial", reply: answer(denied), expected: removed },
+      { title: "denial without reasons", reply: answer({ "com.linkedin.organization.Denied": {} }), expected: removed },
+      {
+        title: "denial with a new reason",
+        reply: answer({ "com.linkedin.organization.Denied": { reasons: ["EXAMPLE_NEW_REASON"] } }),
+        expected: removed,
+      },
+      { title: "no answer", reply: () => Response.json(null), expected: stored },
+      { title: "a non-object answer", reply: () => Response.json("example"), expected: stored },
+      { title: "missing status", reply: () => Response.json({}), expected: stored },
+      { title: "null status", reply: answer(null), expected: stored },
+      { title: "empty status", reply: answer({}), expected: stored },
+      { title: "array status", reply: answer([]), expected: stored },
+      { title: "string status", reply: answer("com.linkedin.organization.Denied"), expected: stored },
+      { title: "an unexpected status member", reply: unexpected, expected: stored },
+      { title: "both approval and denial", reply: answer({ ...approved, ...denied }), expected: stored },
+      { title: "HTTP 403", reply: forbidden, expected: stored },
+      { title: "HTTP 503", reply: () => Response.json({ status: approved }, { status: 503 }), expected: stored },
+      {
+        title: "a failed request",
+        reply: () => {
+          throw new DOMException("Timed out", "TimeoutError");
+        },
+        expected: stored,
+      },
+    ])("saves the expected destinations after $title", async ({ reply, expected }) => {
+      const { materializer, store } = await saveWithBothOrganizations();
+      stubOrganizations({ firstAuthorization: reply, firstOrganizationName: renamed.name });
+      await materializer.materialize(linkedInInput);
+      expect(store.linkedin.accounts[0].destinations).toEqual(expected);
+    });
+
+    // red-first-pin: adds no organization on the first save after $title
+    it.each([
+      { title: "an unexpected status member", reply: unexpected },
+      { title: "HTTP 403", reply: forbidden },
+    ])("adds no organization on the first save after $title", async ({ reply }) => {
+      const { materializer, store } = activateMaterializer();
+      stubOrganizations({ list: [{ organization: one.urn }], firstAuthorization: reply });
+      await materializer.materialize(linkedInInput);
+      expect(store.linkedin.accounts[0].destinations).toEqual([member]);
+    });
 
     it("keeps both organizations when the list request times out", async () => {
       const { materializer, store } = await saveWithBothOrganizations();
