@@ -269,16 +269,22 @@ function buildOrganizationUrn(organizationId: string) {
   return `urn:li:organization:${organizationId}`;
 }
 
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
 function readOrganizationAuthorization(payload: unknown): LinkedInOrganizationAuthorization {
-  if (!payload || typeof payload !== "object" || Array.isArray(payload)) return "unknown";
-  if (!("status" in payload) || !Object.hasOwn(payload, "status")) return "unknown";
+  if (!isPlainObject(payload) || !Object.hasOwn(payload, "status")) return "unknown";
 
-  const { status } = payload;
-  if (!status || typeof status !== "object" || Array.isArray(status)) return "unknown";
+  const status = payload["status"];
+  if (!isPlainObject(status)) return "unknown";
 
-  const approved = Object.hasOwn(status, "com.linkedin.organization.Approved");
-  const denied = Object.hasOwn(status, "com.linkedin.organization.Denied");
+  const approvedKey = "com.linkedin.organization.Approved";
+  const deniedKey = "com.linkedin.organization.Denied";
+  const approved = Object.hasOwn(status, approvedKey);
+  const denied = Object.hasOwn(status, deniedKey);
   if (approved === denied) return "unknown";
+  if (!isPlainObject(status[approved ? approvedKey : deniedKey])) return "unknown";
   return approved ? "approved" : "denied";
 }
 

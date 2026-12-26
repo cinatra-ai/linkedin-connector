@@ -339,20 +339,44 @@ describe("register(ctx) — provider registrations + deps binding (cinatra#975 W
 
     const renamed = { ...one, name: "Renamed Org One" };
     const stored = [member, one, two];
+    const refreshed = [member, renamed, two];
     const removed = [member, two];
     const answer = (status: unknown) => () => Response.json({ status });
+    const nullApproval = { "com.linkedin.organization.Approved": null };
+    const nullDenial = { "com.linkedin.organization.Denied": null };
     const unexpected = answer({ unexpected: {} });
     const forbidden = () => Response.json({ status: denied }, { status: 403 });
 
     it.each([
-      { title: "approval", reply: answer(approved), expected: [member, renamed, two] },
+      { title: "approval", reply: answer(approved), expected: refreshed },
+      {
+        title: "approval with reasons",
+        reply: answer({ "com.linkedin.organization.Approved": { reasons: ["EXAMPLE_REASON"] } }),
+        expected: refreshed,
+      },
+      { title: "approval with an unexpected member", reply: answer({ ...approved, unexpected: {} }), expected: refreshed },
       { title: "denial", reply: answer(denied), expected: removed },
+      { title: "denial with an unexpected member", reply: answer({ ...denied, unexpected: {} }), expected: removed },
       { title: "denial without reasons", reply: answer({ "com.linkedin.organization.Denied": {} }), expected: removed },
       {
         title: "denial with a new reason",
         reply: answer({ "com.linkedin.organization.Denied": { reasons: ["EXAMPLE_NEW_REASON"] } }),
         expected: removed,
       },
+      { title: "null approval", reply: answer(nullApproval), expected: stored },
+      { title: "null denial", reply: answer(nullDenial), expected: stored },
+      ...[[], "example", 1, true].flatMap((value) => [
+        {
+          title: `approval set to ${JSON.stringify(value)}`,
+          reply: answer({ "com.linkedin.organization.Approved": value }),
+          expected: stored,
+        },
+        {
+          title: `denial set to ${JSON.stringify(value)}`,
+          reply: answer({ "com.linkedin.organization.Denied": value }),
+          expected: stored,
+        },
+      ]),
       { title: "no answer", reply: () => Response.json(null), expected: stored },
       { title: "a non-object answer", reply: () => Response.json("example"), expected: stored },
       { title: "missing status", reply: () => Response.json({}), expected: stored },
@@ -362,6 +386,8 @@ describe("register(ctx) — provider registrations + deps binding (cinatra#975 W
       { title: "string status", reply: answer("com.linkedin.organization.Denied"), expected: stored },
       { title: "an unexpected status member", reply: unexpected, expected: stored },
       { title: "both approval and denial", reply: answer({ ...approved, ...denied }), expected: stored },
+      { title: "approval and null denial", reply: answer({ ...approved, ...nullDenial }), expected: stored },
+      { title: "null approval and denial", reply: answer({ ...nullApproval, ...denied }), expected: stored },
       { title: "HTTP 403", reply: forbidden, expected: stored },
       { title: "HTTP 503", reply: () => Response.json({ status: approved }, { status: 503 }), expected: stored },
       {
@@ -378,8 +404,8 @@ describe("register(ctx) — provider registrations + deps binding (cinatra#975 W
       expect(store.linkedin.accounts[0].destinations).toEqual(expected);
     });
 
-    // red-first-pin: adds no organization on the first save after $title
     it.each([
+      { title: "null approval", reply: answer(nullApproval) },
       { title: "an unexpected status member", reply: unexpected },
       { title: "HTTP 403", reply: forbidden },
     ])("adds no organization on the first save after $title", async ({ reply }) => {
