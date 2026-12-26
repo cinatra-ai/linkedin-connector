@@ -91,18 +91,10 @@ afterEach(() => {
   _resetLinkedInDepsForTests();
 });
 
-async function refused(road: Road, call: Promise<unknown>, message: string) {
-  if (road === "tool") {
-    await expect(call).resolves.toStrictEqual({
-      isError: true,
-      content: [{ type: "text", text: message }],
-      structuredContent: { ok: false, error: message },
-    });
-  } else {
-    await expect(call).rejects.toMatchObject({ name: "PublishRefusal", code: "tool_error", message });
-    for (const key of ["cause", "status", "statusCode", "httpStatus"]) {
-      await expect(call).rejects.not.toHaveProperty(key);
-    }
+async function refused(call: Promise<unknown>, message: string) {
+  await expect(call).rejects.toMatchObject({ name: "PublishRefusal", code: "tool_error", message });
+  for (const key of ["cause", "status", "statusCode", "httpStatus"]) {
+    await expect(call).rejects.not.toHaveProperty(key);
   }
 }
 
@@ -133,14 +125,14 @@ for (const road of ["tool", "social"] as const) {
   describe(road, () => {
     it.each(preparationFailures)("refuses before POST on $title", async ({ options, message }) => {
       const h = activate(road, options);
-      await refused(road, h.publish(), message);
+      await refused(h.publish(), message);
       expect(h.fetchMock.mock.calls.map(([url]) => url)).not.toContain(endpoint);
     });
 
     it.each([400, 401, 403, 404, 422])("refuses HTTP %i", async (status) => {
       const h = activate(road);
       h.answer.mockResolvedValue(Response.json({ message: "Example details" }, { status }));
-      await refused(road, h.publish(), `LinkedIn refused the post (HTTP ${status}).`);
+      await refused(h.publish(), `LinkedIn refused the post (HTTP ${status}).`);
       expect(h.answer).toHaveBeenCalledTimes(1);
     });
 
@@ -201,7 +193,7 @@ for (const road of ["tool", "social"] as const) {
       if (status === 201) {
         await expect(h.publish()).resolves.toMatchObject(receipt);
       } else if (status === 403) {
-        await refused(road, h.publish(), "LinkedIn refused the post (HTTP 403).");
+        await refused(h.publish(), "LinkedIn refused the post (HTTP 403).");
       } else {
         await unclear(h, "LinkedIn did not confirm the post (HTTP 503), so it may be out. Check LinkedIn before you publish it again.");
       }
@@ -218,11 +210,11 @@ it("passes the original error through the social connector", async () => {
   await expect(call).rejects.toBe(original);
 });
 
-it("returns a publish refusal from another bundle through the tool", async () => {
+it("throws a publish refusal from another bundle on as the same object", async () => {
   const h = activate("tool");
   const error = Object.assign(new Error(missing), { name: "PublishRefusal", code: "tool_error" });
   vi.spyOn(getLinkedInDeps(), "publishPost").mockRejectedValue(error);
-  await refused("tool", h.publish(), error.message);
+  await expect(h.publish()).rejects.toBe(error);
 });
 
 it("rethrows a tool_error with another name unchanged through the tool", async () => {
@@ -234,7 +226,7 @@ it("rethrows a tool_error with another name unchanged through the tool", async (
 
 it("refuses a supplied linkedinUserId before posting", async () => {
   const h = activate("tool");
-  await refused("tool", h.publish({ ...post, linkedinUserId: "user-2" }),
+  await refused(h.publish({ ...post, linkedinUserId: "user-2" }),
     "linkedin_post_publish: 'linkedinUserId' is not an accepted input. The LinkedIn account is bound to the authenticated session, not tool input.");
   expect(h.fetchMock).not.toHaveBeenCalled();
 });
@@ -244,12 +236,12 @@ it("refuses invalid input before posting", async () => {
   const input = { ...post, content: "" };
   const parsed = publishPostSchema.safeParse(input);
   if (parsed.success) throw new Error("Expected invalid input.");
-  await refused("tool", h.publish(input), parsed.error.message);
+  await refused(h.publish(input), parsed.error.message);
   expect(h.fetchMock).not.toHaveBeenCalled();
 });
 
 it("refuses an actor resolution failure before posting", async () => {
   const h = activate("tool", { actorFailure: true });
-  await refused("tool", h.publish(), "Actor unavailable.");
+  await refused(h.publish(), "Actor unavailable.");
   expect(h.fetchMock).not.toHaveBeenCalled();
 });

@@ -1,6 +1,6 @@
 import { z } from "zod";
 import type { ExtensionMcpToolServer, ExtensionMcpToolResult } from "@cinatra-ai/sdk-extensions";
-import { beforePublish, isPublishRefusal } from "../publish-refusal";
+import { beforePublish } from "../publish-refusal";
 import { createLinkedInPrimitiveHandlers, destinationsSchema, publishPostSchema } from "./handlers";
 
 // `linkedin_post_publish` binds the acted-on account to the TRUSTED actor of
@@ -87,36 +87,26 @@ export function registerLinkedInPrimitives(
         ...(CHAT_STEPS[name] ?? {}),
       },
       async (input: unknown): Promise<ExtensionMcpToolResult> => {
-        const publishing = name === "linkedin_post_publish";
-        try {
-          // Build the actor SERVER-SIDE from the host-provided resolver; never
-          // trust an inbound/model-supplied actor.
-          const resolved = resolveActor
-            ? await (publishing ? beforePublish(resolveActor) : resolveActor())
-            : {};
-          const result = await handler({
-            primitiveName: name,
-            input,
-            actor: {
-              actorType: "model",
-              source: "agent",
-              userId: resolved.userId,
-              orgId: resolved.orgId,
-            },
-            mode: "agentic",
-          });
-          return {
-            content: [{ type: "text", text: JSON.stringify(result) }],
-            structuredContent: Array.isArray(result) ? { items: result } : typeof result === "object" && result !== null ? (result as Record<string, unknown>) : { result },
-          };
-        } catch (error) {
-          if (!publishing || !isPublishRefusal(error)) throw error;
-          return {
-            isError: true,
-            content: [{ type: "text", text: error.message }],
-            structuredContent: { ok: false, error: error.message },
-          };
-        }
+        // Build the actor SERVER-SIDE from the host-provided resolver; never
+        // trust an inbound/model-supplied actor.
+        // A refusal is thrown, never returned: a caller could take a returned one for a result.
+        const readActor: ConnectorActorResolver = resolveActor ?? (async () => ({}));
+        const resolved = await (name === "linkedin_post_publish" ? beforePublish(readActor) : readActor());
+        const result = await handler({
+          primitiveName: name,
+          input,
+          actor: {
+            actorType: "model",
+            source: "agent",
+            userId: resolved.userId,
+            orgId: resolved.orgId,
+          },
+          mode: "agentic",
+        });
+        return {
+          content: [{ type: "text", text: JSON.stringify(result) }],
+          structuredContent: Array.isArray(result) ? { items: result } : typeof result === "object" && result !== null ? (result as Record<string, unknown>) : { result },
+        };
       },
     );
   }
