@@ -263,43 +263,53 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
-function readOrganizationList(payload: unknown) {
-  if (!isPlainObject(payload) || !Array.isArray(payload.elements)) return null;
+function isCompleteOrganizationPage(payload: Record<string, unknown>) {
+  if (!Object.hasOwn(payload, "elements") || !Array.isArray(payload.elements)) return false;
+  if (!Object.hasOwn(payload, "paging") || Reflect.ownKeys(payload).length !== 2) return false;
 
-  const { elements, paging } = payload;
-  let complete =
-    isPlainObject(paging) &&
-    paging.start === 0 &&
+  const { paging, elements } = payload;
+  if (!isPlainObject(paging)) return false;
+  const fields = new Set<PropertyKey>(["start", "count", "total", "links"]);
+  return (
+    Reflect.ownKeys(paging).every((key) => fields.has(key)) &&
+    Object.hasOwn(paging, "start") && paging.start === 0 &&
+    Object.hasOwn(paging, "count") &&
     typeof paging.count === "number" &&
-    Number.isInteger(paging.count) &&
+    Number.isSafeInteger(paging.count) &&
     paging.count > elements.length &&
-    (!Object.hasOwn(paging, "links") ||
-      (Array.isArray(paging.links) && paging.links.every(
-        (link: unknown) => isPlainObject(link) && typeof link.rel === "string" && link.rel !== "next",
-      )));
+    (!Object.hasOwn(paging, "total") || paging.total === elements.length) &&
+    (!Object.hasOwn(paging, "links") || (Array.isArray(paging.links) && paging.links.length === 0))
+  );
+}
 
+function readOrganizationList(payload: unknown) {
+  if (!isPlainObject(payload) || !Object.hasOwn(payload, "elements") || !Array.isArray(payload.elements)) return null;
+
+  let complete = isCompleteOrganizationPage(payload);
   const ids = new Set<string>();
-  for (const entry of elements) {
+  for (const entry of payload.elements) {
     if (!isPlainObject(entry)) {
       complete = false;
       continue;
     }
-    let addressed = false;
+    let address: string | undefined;
     for (const key of ["organization", "organizationalTarget", "organizationTarget"]) {
       if (!Object.hasOwn(entry, key)) continue;
-      addressed = true;
       const value = entry[key];
       const match = typeof value === "string" && /^urn:li:([a-z]+):([a-z0-9_-]+)$/i.exec(value);
       if (!match) {
         complete = false;
         continue;
       }
+      const normalized = match[0].toLowerCase();
+      if (address !== undefined && address !== normalized) complete = false;
+      address = normalized;
       const kind = match[1].toLowerCase();
       if (kind !== "organization" && kind !== "organizationbrand") continue;
       if (!/^[1-9]\d*$/.test(match[2])) complete = false;
       else if (kind === "organization") ids.add(match[2]);
     }
-    if (!addressed) complete = false;
+    if (address === undefined) complete = false;
   }
   return { ids, complete };
 }

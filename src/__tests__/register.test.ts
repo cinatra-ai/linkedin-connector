@@ -313,6 +313,7 @@ describe("register(ctx) — provider registrations + deps binding (cinatra#975 W
       firstAuthorization?: () => Response;
       firstDetails?: Record<string, unknown>;
       paging?: unknown;
+      extraFields?: Record<string, unknown>;
       list?: "timeout" | "empty" | unknown[];
       detailFailure?: string;
       authorizationFailure?: string;
@@ -325,7 +326,7 @@ describe("register(ctx) — provider registrations + deps binding (cinatra#975 W
           if (options.list === "timeout") throw new DOMException("Timed out", "TimeoutError");
           const elements = options.list === "empty" ? [] : options.list ?? [firstEntry, secondEntry];
           const paging = Object.hasOwn(options, "paging") ? options.paging : page;
-          return Response.json({ elements, paging });
+          return Response.json({ elements, paging, ...options.extraFields });
         }
         for (const org of [one, two, three]) {
           if (path === `/v2/organizations/${org.id}`) {
@@ -457,27 +458,75 @@ describe("register(ctx) — provider registrations + deps binding (cinatra#975 W
       expect(store.linkedin.accounts[0].destinations).toEqual(stored);
     });
 
+    it("removes the second organization only for the four complete paging combinations", async () => {
+      const { materializer, store } = await saveWithBothOrganizations();
+      const baseline = { ...store.linkedin, loggingEnabled: false };
+      const starts = [0, undefined, 1, -1, "0", null];
+      const counts = [10, undefined, 1, 0, -1, 1.5, "10", null];
+      const totals = [undefined, 1, 0, 2, 1.5, "1", null];
+      const links = [undefined, [], nextPage.links, [{ rel: "prev" }], [{ rel: "self" }], [null], {}, null];
+      const removals: Record<string, unknown>[] = [];
+
+      // Response.json omits fields set to undefined.
+      for (const start of starts) {
+        for (const count of counts) {
+          for (const total of totals) {
+            for (const linkList of links) {
+              store.linkedin = structuredClone(baseline);
+              const paging = { start, count, total, links: linkList };
+              stubOrganizations({ list: [firstEntry], paging });
+              await materializer.materialize(linkedInInput);
+              const destinations = store.linkedin.accounts[0].destinations;
+              const kept = destinations.some((entry) => entry.id === two.id);
+              if (!kept) removals.push(paging);
+              expect(destinations, JSON.stringify(paging)).toEqual(kept ? stored : [member, one]);
+            }
+          }
+        }
+      }
+
+      expect(removals).toStrictEqual([
+        { start: 0, count: 10, total: undefined, links: undefined },
+        { start: 0, count: 10, total: undefined, links: [] },
+        { start: 0, count: 10, total: 1, links: undefined },
+        { start: 0, count: 10, total: 1, links: [] },
+      ]);
+    });
+
     it.each([
       { title: "missing paging", paging: undefined },
       { title: "null paging", paging: null },
       { title: "string paging", paging: "example" },
-      { title: "missing start", paging: { count: 10 } },
-      { title: "nonzero start", paging: { ...page, start: 10 } },
-      { title: "missing count", paging: { start: 0 } },
-      { title: "zero count", paging: { ...page, count: 0 } },
-      { title: "string count", paging: { ...page, count: "10" } },
-      { title: "fractional count", paging: { ...page, count: 10.5 } },
-      { title: "a next link", paging: nextPage },
-      { title: "a full page without links", paging: { count: 2, start: 0 } },
-      { title: "a full page with links", paging: { ...page, count: 2 } },
-      { title: "null links", paging: { ...page, links: null } },
-      { title: "links as an object", paging: { ...page, links: {} } },
-      { title: "a link without a string rel", paging: { ...page, links: [{ rel: 1 }] } },
+      { title: "a full page of two", paging: { count: 2, start: 0 } },
+      { title: "an unsafe count", paging: { ...page, count: Number.MAX_SAFE_INTEGER + 1 } },
+      { title: "an unknown paging field", paging: { ...page, nextPageToken: "example" } },
+      { title: "a total smaller than the page", paging: { ...page, total: 1 } },
     ])("keeps the unlisted organization with $title", async ({ paging }) => {
       const { materializer, store } = await saveWithBothOrganizations();
-      stubOrganizations({ list: [firstEntry, firstEntry], paging });
+      stubOrganizations({ list: [firstEntry, personEntry], paging });
       await materializer.materialize(linkedInInput);
       expect(store.linkedin.accounts[0].destinations).toEqual(stored);
+    });
+
+    it("keeps both organizations when an empty page reports two entries", async () => {
+      const { materializer, store } = await saveWithBothOrganizations();
+      stubOrganizations({ list: [], paging: { ...page, total: 2 } });
+      await materializer.materialize(linkedInInput);
+      expect(store.linkedin.accounts[0].destinations).toEqual(stored);
+    });
+
+    it("keeps the unlisted organization when the list includes metadata", async () => {
+      const { materializer, store } = await saveWithBothOrganizations();
+      stubOrganizations({ list: [firstEntry], extraFields: { metadata: { nextPageToken: "example" } } });
+      await materializer.materialize(linkedInInput);
+      expect(store.linkedin.accounts[0].destinations).toEqual(stored);
+    });
+
+    it("reads both conflicting addresses and keeps the unlisted organization", async () => {
+      const { materializer, store } = await saveWithBothOrganizations();
+      stubOrganizations({ list: [{ ...firstEntry, organizationTarget: three.urn }] });
+      await materializer.materialize(linkedInInput);
+      expect(store.linkedin.accounts[0].destinations).toEqual([member, one, three, two]);
     });
 
     // red-first-pin: removes the second organization with $title
@@ -490,7 +539,12 @@ describe("register(ctx) — provider registrations + deps binding (cinatra#975 W
         list: [firstEntry, { organizationTarget: "urn:li:organizationBrand:2" }],
         paging: page,
       },
-      { title: "only a prev link", list: [firstEntry], paging: { ...page, links: [{ rel: "prev" }] } },
+      { title: "a total including the person", list: [firstEntry, personEntry], paging: { ...page, total: 2 } },
+      {
+        title: "matching addresses in different cases",
+        list: [{ ...firstEntry, organizationTarget: one.urn.toUpperCase() }],
+        paging: page,
+      },
       { title: "an explicit denial", list: [firstEntry, secondEntry], paging: page, denied: two.id },
     ])("removes the second organization with $title", async (options) => {
       const { materializer, store } = await saveWithBothOrganizations();
@@ -556,6 +610,14 @@ describe("register(ctx) — provider registrations + deps binding (cinatra#975 W
     it("removes both organizations when the list contains only a person", async () => {
       const { materializer, store } = await saveWithBothOrganizations();
       stubOrganizations({ list: [personEntry] });
+      await materializer.materialize(linkedInInput);
+      expect(store.linkedin.accounts[0].destinations).toEqual([member]);
+    });
+
+    // red-first-pin: removes both organizations when an empty page reports zero entries
+    it("removes both organizations when an empty page reports zero entries", async () => {
+      const { materializer, store } = await saveWithBothOrganizations();
+      stubOrganizations({ list: [], paging: { ...page, total: 0 } });
       await materializer.materialize(linkedInInput);
       expect(store.linkedin.accounts[0].destinations).toEqual([member]);
     });
