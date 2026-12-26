@@ -3,7 +3,7 @@ import { z } from "zod";
 export const publishInputSchema = z.object({
   linkedinAccountId: z.string().min(1),
   destinationType: z.enum(["member", "organization"]),
-  destinationId: z.string().min(1),
+  destinationId: z.string().regex(/\S/),
   content: z.string().min(1),
 });
 

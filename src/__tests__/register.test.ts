@@ -287,8 +287,33 @@ describe("register(ctx) — provider registrations + deps binding (cinatra#975 W
     const one = { id: "1", type: "organization", name: "Org One", urn: "urn:li:organization:1" };
     const two = { id: "2", type: "organization", name: "Org Two", urn: "urn:li:organization:2" };
 
+    const three = { id: "3", type: "organization", name: "Org Three", urn: "urn:li:organization:3" };
+    const firstEntry = { organization: one.urn };
+    const secondEntry = { organization: two.urn };
+    const thirdEntry = { organization: three.urn };
+    const personEntry = { organization: "urn:li:person:abCdEf" };
+
+    // https://learn.microsoft.com/en-us/linkedin/marketing/community-management/organizations/organization-access-control-by-role
+    // https://learn.microsoft.com/en-us/linkedin/shared/api-guide/concepts/pagination
+    const page = { count: 10, start: 0, links: [] };
+    const nextPage = {
+      count: 10,
+      start: 0,
+      links: [{ type: "application/json", rel: "next", href: "/rest/organizationAcls?count=10&q=roleAssignee&start=10" }],
+    };
+    // https://learn.microsoft.com/en-us/linkedin/marketing/community-management/organizations/organization-authorizations/organization-authorizations
+    const approved = { "com.linkedin.organization.Approved": {} };
+    const denied = {
+      "com.linkedin.organization.Denied": {
+        reasons: ["ORGANIZATION_INACTIVE", "MEMBER_HAS_INSUFFICIENT_PERMISSIONS_IN_ACCESS_CONTROL"],
+      },
+    };
+
     function stubOrganizations(options: {
-      list?: "timeout" | "empty";
+      firstAuthorization?: () => Response;
+      firstDetails?: Record<string, unknown>;
+      paging?: unknown;
+      list?: "timeout" | "empty" | unknown[];
       detailFailure?: string;
       authorizationFailure?: string;
       denied?: string;
@@ -298,18 +323,20 @@ describe("register(ctx) — provider registrations + deps binding (cinatra#975 W
         if (path === "/v2/userinfo") return Response.json({ sub: member.id, name: member.name });
         if (path === "/v2/organizationAcls") {
           if (options.list === "timeout") throw new DOMException("Timed out", "TimeoutError");
-          const organizations = options.list === "empty" ? [] : [one, two];
-          return Response.json({ elements: organizations.map(({ urn }) => ({ organization: urn })) });
+          const elements = options.list === "empty" ? [] : options.list ?? [firstEntry, secondEntry];
+          const paging = Object.hasOwn(options, "paging") ? options.paging : page;
+          return Response.json({ elements, paging });
         }
-        for (const org of [one, two]) {
+        for (const org of [one, two, three]) {
           if (path === `/v2/organizations/${org.id}`) {
             if (options.detailFailure === org.id) return new Response(null, { status: 503 });
+            if (org === one && options.firstDetails) return Response.json(options.firstDetails);
             return Response.json({ localizedName: org.name });
           }
           if (path.startsWith("/rest/organizationAuthorizations/") && path.includes(`organization:${org.urn},`)) {
             if (options.authorizationFailure === org.id) return new Response(null, { status: 503 });
-            const status = options.denied === org.id ? {} : { "com.linkedin.organization.Approved": {} };
-            return Response.json({ status });
+            if (org === one && options.firstAuthorization) return options.firstAuthorization();
+            return Response.json({ status: options.denied === org.id ? denied : approved });
           }
         }
         throw new Error(`Unexpected request ${url}`);
@@ -324,11 +351,213 @@ describe("register(ctx) — provider registrations + deps binding (cinatra#975 W
       return harness;
     }
 
+    const renamed = { ...one, name: "Renamed Org One" };
+    const stored = [member, one, two];
+    const refreshed = [member, renamed, two];
+    const removed = [member, two];
+    const answer = (status: unknown) => () => Response.json({ status });
+    const nullApproval = { "com.linkedin.organization.Approved": null };
+    const nullDenial = { "com.linkedin.organization.Denied": null };
+    const unexpected = answer({ unexpected: {} });
+    const forbidden = () => Response.json({ status: denied }, { status: 403 });
+
+    it.each([
+      { title: "approval", reply: answer(approved), expected: refreshed },
+      {
+        title: "approval with reasons",
+        reply: answer({ "com.linkedin.organization.Approved": { reasons: ["EXAMPLE_REASON"] } }),
+        expected: refreshed,
+      },
+      { title: "approval with an unexpected member", reply: answer({ ...approved, unexpected: {} }), expected: refreshed },
+      { title: "denial", reply: answer(denied), expected: removed },
+      { title: "denial with an unexpected member", reply: answer({ ...denied, unexpected: {} }), expected: removed },
+      { title: "denial without reasons", reply: answer({ "com.linkedin.organization.Denied": {} }), expected: removed },
+      {
+        title: "denial with a new reason",
+        reply: answer({ "com.linkedin.organization.Denied": { reasons: ["EXAMPLE_NEW_REASON"] } }),
+        expected: removed,
+      },
+      { title: "null approval", reply: answer(nullApproval), expected: stored },
+      { title: "null denial", reply: answer(nullDenial), expected: stored },
+      ...[[], "example", 1, true].flatMap((value) => [
+        {
+          title: `approval set to ${JSON.stringify(value)}`,
+          reply: answer({ "com.linkedin.organization.Approved": value }),
+          expected: stored,
+        },
+        {
+          title: `denial set to ${JSON.stringify(value)}`,
+          reply: answer({ "com.linkedin.organization.Denied": value }),
+          expected: stored,
+        },
+      ]),
+      { title: "no answer", reply: () => Response.json(null), expected: stored },
+      { title: "a non-object answer", reply: () => Response.json("example"), expected: stored },
+      { title: "missing status", reply: () => Response.json({}), expected: stored },
+      { title: "null status", reply: answer(null), expected: stored },
+      { title: "empty status", reply: answer({}), expected: stored },
+      { title: "array status", reply: answer([]), expected: stored },
+      { title: "string status", reply: answer("com.linkedin.organization.Denied"), expected: stored },
+      { title: "an unexpected status member", reply: unexpected, expected: stored },
+      { title: "both approval and denial", reply: answer({ ...approved, ...denied }), expected: stored },
+      { title: "approval and null denial", reply: answer({ ...approved, ...nullDenial }), expected: stored },
+      { title: "null approval and denial", reply: answer({ ...nullApproval, ...denied }), expected: stored },
+      { title: "HTTP 403", reply: forbidden, expected: stored },
+      { title: "HTTP 503", reply: () => Response.json({ status: approved }, { status: 503 }), expected: stored },
+      {
+        title: "a failed request",
+        reply: () => {
+          throw new DOMException("Timed out", "TimeoutError");
+        },
+        expected: stored,
+      },
+    ])("saves the expected destinations after $title", async ({ reply, expected }) => {
+      const { materializer, store } = await saveWithBothOrganizations();
+      stubOrganizations({ firstAuthorization: reply, firstDetails: { localizedName: renamed.name } });
+      await materializer.materialize(linkedInInput);
+      expect(store.linkedin.accounts[0].destinations).toEqual(expected);
+    });
+
+    it.each([
+      { title: "null approval", reply: answer(nullApproval) },
+      { title: "an unexpected status member", reply: unexpected },
+      { title: "HTTP 403", reply: forbidden },
+    ])("adds no organization on the first save after $title", async ({ reply }) => {
+      const { materializer, store } = activateMaterializer();
+      stubOrganizations({ list: [{ organization: one.urn }], firstAuthorization: reply });
+      await materializer.materialize(linkedInInput);
+      expect(store.linkedin.accounts[0].destinations).toEqual([member]);
+    });
+
+    it.each([
+      { title: "no address", entry: {} },
+      { title: "null", entry: null },
+      { title: "a string", entry: one.urn },
+      { title: "an invalid kind", entry: { organization: "urn:li:<invalid>:1" } },
+      { title: "a missing id", entry: { organization: "urn:li:organization:" } },
+      { title: "a nonnumeric suffix", entry: { organization: "urn:li:organization:3x" } },
+      { title: "a leading zero", entry: { organization: "urn:li:organization:01" } },
+      { title: "leading text", entry: { organization: `before ${three.urn}` } },
+      { title: "trailing text", entry: { organization: `${three.urn} after` } },
+      { title: "a missing person id", entry: { organization: "urn:li:person:" } },
+      { title: "a null address", entry: { organization: null } },
+      { title: "a number", entry: { organization: 1 } },
+      { title: "a bad second address", entry: { ...firstEntry, organizationTarget: "invalid" } },
+    ])("keeps the unlisted organization when another entry has $title", async ({ entry }) => {
+      const { materializer, store } = await saveWithBothOrganizations();
+      stubOrganizations({ list: [firstEntry, entry] });
+      await materializer.materialize(linkedInInput);
+      expect(store.linkedin.accounts[0].destinations).toEqual(stored);
+    });
+
+    it("keeps both organizations when the only address has an invalid kind", async () => {
+      const { materializer, store } = await saveWithBothOrganizations();
+      stubOrganizations({ list: [{ organization: "urn:li:<invalid>:1" }] });
+      await materializer.materialize(linkedInInput);
+      expect(store.linkedin.accounts[0].destinations).toEqual(stored);
+    });
+
+    it.each([
+      { title: "missing paging", paging: undefined },
+      { title: "null paging", paging: null },
+      { title: "string paging", paging: "example" },
+      { title: "missing start", paging: { count: 10 } },
+      { title: "nonzero start", paging: { ...page, start: 10 } },
+      { title: "missing count", paging: { start: 0 } },
+      { title: "zero count", paging: { ...page, count: 0 } },
+      { title: "string count", paging: { ...page, count: "10" } },
+      { title: "fractional count", paging: { ...page, count: 10.5 } },
+      { title: "a next link", paging: nextPage },
+      { title: "a full page without links", paging: { count: 2, start: 0 } },
+      { title: "a full page with links", paging: { ...page, count: 2 } },
+      { title: "null links", paging: { ...page, links: null } },
+      { title: "links as an object", paging: { ...page, links: {} } },
+      { title: "a link without a string rel", paging: { ...page, links: [{ rel: 1 }] } },
+    ])("keeps the unlisted organization with $title", async ({ paging }) => {
+      const { materializer, store } = await saveWithBothOrganizations();
+      stubOrganizations({ list: [firstEntry, firstEntry], paging });
+      await materializer.materialize(linkedInInput);
+      expect(store.linkedin.accounts[0].destinations).toEqual(stored);
+    });
+
+    // red-first-pin: removes the second organization with $title
+    it.each([
+      { title: "only the first organization", list: [firstEntry], paging: page },
+      { title: "the first organization and a person", list: [firstEntry, personEntry], paging: page },
+      { title: "no links field", list: [firstEntry], paging: { start: 0, count: 10 } },
+      {
+        title: "the first organization and a brand",
+        list: [firstEntry, { organizationTarget: "urn:li:organizationBrand:2" }],
+        paging: page,
+      },
+      { title: "only a prev link", list: [firstEntry], paging: { ...page, links: [{ rel: "prev" }] } },
+      { title: "an explicit denial", list: [firstEntry, secondEntry], paging: page, denied: two.id },
+    ])("removes the second organization with $title", async (options) => {
+      const { materializer, store } = await saveWithBothOrganizations();
+      stubOrganizations(options);
+      await materializer.materialize(linkedInInput);
+      expect(store.linkedin.accounts[0].destinations).toEqual([member, one]);
+    });
+
+    it("keeps a denied organization and adds an approved one in list order on a partial page", async () => {
+      const { materializer, store } = await saveWithBothOrganizations();
+      stubOrganizations({ list: [thirdEntry, secondEntry], paging: nextPage, denied: two.id });
+      await materializer.materialize(linkedInInput);
+      expect(store.linkedin.accounts[0].destinations).toEqual([member, three, two, one]);
+    });
+
+    it("adds no new denied organization on a partial page", async () => {
+      const { materializer, store } = await saveWithBothOrganizations();
+      stubOrganizations({ list: [thirdEntry], paging: nextPage, denied: three.id });
+      await materializer.materialize(linkedInInput);
+      expect(store.linkedin.accounts[0].destinations).toEqual(stored);
+    });
+
+    it("reads every valid address even beside an invalid one", async () => {
+      const { materializer, store } = await saveWithBothOrganizations();
+      stubOrganizations({
+        list: [{ organization: null, organizationalTarget: three.urn.toUpperCase(), organizationTarget: two.urn }],
+      });
+      await materializer.materialize(linkedInInput);
+      expect(store.linkedin.accounts[0].destinations).toEqual([member, three, two, one]);
+    });
+
+    it.each([
+      { title: "empty details", firstDetails: {}, expected: stored },
+      { title: "blank localizedName", firstDetails: { localizedName: "  " }, expected: stored },
+      { title: "numeric localizedName", firstDetails: { localizedName: 1 }, expected: stored },
+      { title: "an object name", firstDetails: { name: {} }, expected: stored },
+      { title: "null names", firstDetails: { localizedName: null, name: null }, expected: stored },
+      { title: "a fallback after blanks", firstDetails: { localizedName: " ", name: " Renamed Org One " }, expected: refreshed },
+      { title: "a fallback after a number", firstDetails: { localizedName: 1, name: renamed.name }, expected: refreshed },
+    ])("saves the expected organization name with $title", async ({ firstDetails, expected }) => {
+      const { materializer, store } = await saveWithBothOrganizations();
+      stubOrganizations({ firstDetails });
+      await materializer.materialize(linkedInInput);
+      expect(store.linkedin.accounts[0].destinations).toEqual(expected);
+    });
+
+    // red-first-pin: gives a new organization a placeholder name when details are empty
+    it("gives a new organization a placeholder name when details are empty", async () => {
+      const { materializer, store } = activateMaterializer();
+      stubOrganizations({ list: [firstEntry], firstDetails: {} });
+      await materializer.materialize(linkedInInput);
+      expect(store.linkedin.accounts[0].destinations).toEqual([member, { ...one, name: "Organization 1" }]);
+    });
+
     it("keeps both organizations when the list request times out", async () => {
       const { materializer, store } = await saveWithBothOrganizations();
       stubOrganizations({ list: "timeout" });
       await expect(materializer.materialize(linkedInInput)).resolves.toEqual({ handled: true });
       expect(store.linkedin.accounts[0].destinations).toEqual([member, one, two]);
+    });
+
+    // red-first-pin: removes both organizations when the list contains only a person
+    it("removes both organizations when the list contains only a person", async () => {
+      const { materializer, store } = await saveWithBothOrganizations();
+      stubOrganizations({ list: [personEntry] });
+      await materializer.materialize(linkedInInput);
+      expect(store.linkedin.accounts[0].destinations).toEqual([member]);
     });
 
     // red-first-pin: removes both organizations when the list is empty
@@ -356,8 +585,10 @@ describe("register(ctx) — provider registrations + deps binding (cinatra#975 W
 
     it("keeps an organization when its detail request fails", async () => {
       const { materializer, store } = await saveWithBothOrganizations();
-      stubOrganizations({ detailFailure: one.id });
+      const firstAuthorization = vi.fn(answer(denied));
+      stubOrganizations({ detailFailure: one.id, firstAuthorization });
       await materializer.materialize(linkedInInput);
+      expect(firstAuthorization).not.toHaveBeenCalled();
       expect(store.linkedin.accounts[0].destinations).toEqual([member, one, two]);
     });
   });

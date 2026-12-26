@@ -143,6 +143,7 @@ const invalidInputs = [
   { title: "empty type", input: { ...post, destinationType: "" }, names: "destinationType" },
   { title: "empty organization destination", input: { ...post, destinationType: "organization", destinationId: "" }, names: "destinationId" },
   { title: "empty member destination", input: { ...post, destinationId: "" }, names: "destinationId" },
+  { title: "spaces-only destination", input: { ...post, destinationId: "   " }, names: "destinationId" },
   { title: "empty content", input: { ...post, content: "" }, names: "content" },
   { title: "missing account", input: without("accountId"), names: "accountId" },
   { title: "missing type", input: without("destinationType"), names: "destinationType" },
