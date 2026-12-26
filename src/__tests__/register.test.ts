@@ -297,7 +297,8 @@ describe("register(ctx) — provider registrations + deps binding (cinatra#975 W
 
     function stubOrganizations(options: {
       firstAuthorization?: () => Response;
-      firstOrganizationName?: string;
+      firstDetails?: Record<string, unknown>;
+      paging?: unknown;
       memberId?: string;
       list?: "timeout" | "empty" | unknown[];
       detailFailure?: string;
@@ -309,15 +310,15 @@ describe("register(ctx) — provider registrations + deps binding (cinatra#975 W
         if (path === "/v2/userinfo") return Response.json({ sub: options.memberId ?? member.id, name: member.name });
         if (path === "/v2/organizationAcls") {
           if (options.list === "timeout") throw new DOMException("Timed out", "TimeoutError");
-          if (Array.isArray(options.list)) return Response.json({ elements: options.list });
           const organizations = options.list === "empty" ? [] : [one, two];
-          return Response.json({ elements: organizations.map(({ urn }) => ({ organization: urn })) });
+          const elements = Array.isArray(options.list) ? options.list : organizations.map(({ urn }) => ({ organization: urn }));
+          return Response.json({ elements, paging: options.paging });
         }
         for (const org of [one, two]) {
           if (path === `/v2/organizations/${org.id}`) {
             if (options.detailFailure === org.id) return new Response(null, { status: 503 });
-            const localizedName = org === one ? options.firstOrganizationName ?? org.name : org.name;
-            return Response.json({ localizedName });
+            if (org === one && options.firstDetails) return Response.json(options.firstDetails);
+            return Response.json({ localizedName: org.name });
           }
           if (path.startsWith("/rest/organizationAuthorizations/") && path.includes(`organization:${org.urn},`)) {
             if (options.authorizationFailure === org.id) return new Response(null, { status: 503 });
@@ -399,7 +400,7 @@ describe("register(ctx) — provider registrations + deps binding (cinatra#975 W
       },
     ])("saves the expected destinations after $title", async ({ reply, expected }) => {
       const { materializer, store } = await saveWithBothOrganizations();
-      stubOrganizations({ firstAuthorization: reply, firstOrganizationName: renamed.name });
+      stubOrganizations({ firstAuthorization: reply, firstDetails: { localizedName: renamed.name } });
       await materializer.materialize(linkedInInput);
       expect(store.linkedin.accounts[0].destinations).toEqual(expected);
     });
@@ -413,6 +414,76 @@ describe("register(ctx) — provider registrations + deps binding (cinatra#975 W
       stubOrganizations({ list: [{ organization: one.urn }], firstAuthorization: reply });
       await materializer.materialize(linkedInInput);
       expect(store.linkedin.accounts[0].destinations).toEqual([member]);
+    });
+
+    // https://learn.microsoft.com/en-us/linkedin/marketing/community-management/organizations/organization-access-control-by-role
+    // https://learn.microsoft.com/en-us/linkedin/shared/api-guide/concepts/pagination
+    const nextPage = {
+      count: 10,
+      start: 0,
+      links: [{ type: "application/json", rel: "next", href: "/rest/organizationAcls?count=10&q=roleAssignee&start=10" }],
+    };
+    const firstOnly = [member, one];
+    const firstEntry = { organization: one.urn };
+
+    it.each([
+      { title: "a next link", paging: nextPage, expected: stored },
+      { title: "a full page without links", paging: { count: 1 }, expected: stored },
+      { title: "a full page with empty links", paging: { count: 1, links: [] }, expected: stored },
+      { title: "ten identical entries without paging", paging: undefined, copies: 10, expected: stored },
+      { title: "a nonzero start", paging: { start: 10 }, expected: stored },
+      { title: "null paging", paging: null, expected: stored },
+      { title: "string paging", paging: "example", expected: stored },
+      { title: "zero count", paging: { count: 0 }, expected: stored },
+      { title: "string count", paging: { count: "10" }, expected: stored },
+      { title: "null count", paging: { count: null }, expected: stored },
+      { title: "links as an object", paging: { links: {} }, expected: stored },
+      { title: "null links", paging: { links: null }, expected: stored },
+      { title: "a link without a string rel", paging: { links: [{ rel: 1 }] }, expected: stored },
+      { title: "the documented last page", paging: { count: 10, start: 0, links: [] }, expected: firstOnly },
+      { title: "no paging", paging: undefined, expected: firstOnly },
+      { title: "paging without links", paging: { count: 10, start: 0 }, expected: firstOnly },
+      { title: "only a prev link", paging: { links: [{ rel: "prev" }] }, expected: firstOnly },
+    ])("saves the expected organizations with $title", async ({ paging, copies = 1, expected }) => {
+      const { materializer, store } = await saveWithBothOrganizations();
+      stubOrganizations({ list: Array.from({ length: copies }, () => firstEntry), paging });
+      await materializer.materialize(linkedInInput);
+      expect(store.linkedin.accounts[0].destinations).toEqual(expected);
+    });
+
+    // red-first-pin: removes a listed denied organization and adds a new approved one with a next link
+    it("removes a listed denied organization and adds a new approved one with a next link", async () => {
+      const { materializer, store } = activateMaterializer();
+      stubOrganizations({ list: [firstEntry] });
+      await materializer.materialize(linkedInInput);
+      expect(store.linkedin.accounts[0].destinations).toEqual(firstOnly);
+
+      stubOrganizations({ paging: nextPage, denied: one.id });
+      await materializer.materialize(linkedInInput);
+      expect(store.linkedin.accounts[0].destinations).toEqual([member, two]);
+    });
+
+    it.each([
+      { title: "empty details", firstDetails: {}, expected: stored },
+      { title: "blank localizedName", firstDetails: { localizedName: "  " }, expected: stored },
+      { title: "numeric localizedName", firstDetails: { localizedName: 1 }, expected: stored },
+      { title: "an object name", firstDetails: { name: {} }, expected: stored },
+      { title: "null names", firstDetails: { localizedName: null, name: null }, expected: stored },
+      { title: "a fallback after blanks", firstDetails: { localizedName: " ", name: " Renamed Org One " }, expected: refreshed },
+      { title: "a fallback after a number", firstDetails: { localizedName: 1, name: renamed.name }, expected: refreshed },
+    ])("saves the expected organization name with $title", async ({ firstDetails, expected }) => {
+      const { materializer, store } = await saveWithBothOrganizations();
+      stubOrganizations({ firstDetails });
+      await materializer.materialize(linkedInInput);
+      expect(store.linkedin.accounts[0].destinations).toEqual(expected);
+    });
+
+    // red-first-pin: gives a new organization a placeholder name when details are empty
+    it("gives a new organization a placeholder name when details are empty", async () => {
+      const { materializer, store } = activateMaterializer();
+      stubOrganizations({ list: [firstEntry], firstDetails: {} });
+      await materializer.materialize(linkedInInput);
+      expect(store.linkedin.accounts[0].destinations).toEqual([member, { ...one, name: "Organization 1" }]);
     });
 
     it("keeps both organizations when the list request times out", async () => {

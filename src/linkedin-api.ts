@@ -201,13 +201,14 @@ type LinkedInMemberIdentity = {
 };
 
 type LinkedInOrganizationAclResponse = {
+  paging?: unknown;
   elements?: Array<Record<string, unknown>>;
 };
 
 type LinkedInOrganizationResponse = {
-  localizedName?: string;
+  localizedName?: unknown;
   vanityName?: string;
-  name?: string;
+  name?: unknown;
 };
 
 type LinkedInPublishResponse = {
@@ -271,6 +272,17 @@ function buildOrganizationUrn(organizationId: string) {
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function isLastOrganizationPage(elementCount: number, paging: unknown = {}): boolean {
+  if (!isPlainObject(paging)) return false;
+  const { start = 0, count = 10, links = [] } = paging;
+  if (start !== 0 || typeof count !== "number" || !Number.isInteger(count) || count <= 0 || elementCount >= count) {
+    return false;
+  }
+  return Array.isArray(links) && links.every(
+    (link: unknown) => isPlainObject(link) && typeof link.rel === "string" && link.rel !== "next",
+  );
 }
 
 function readOrganizationAuthorization(payload: unknown): LinkedInOrganizationAuthorization {
@@ -561,7 +573,7 @@ export function createLinkedInApiClient(host: LinkedInApiHost) {
         return null;
       }
       const organizationIds = new Set<string>();
-      let complete = true;
+      let complete = isLastOrganizationPage(aclPayload.elements.length, aclPayload.paging);
       for (const entry of aclPayload.elements) {
         const target = entry?.organization ?? entry?.organizationalTarget ?? entry?.organizationTarget;
         const urn = typeof target === "string" && /^urn:li:([^:\s]+):([^:\s]+)$/i.exec(target);
@@ -585,7 +597,10 @@ export function createLinkedInApiClient(host: LinkedInApiHost) {
             if (!organization || typeof organization !== "object" || Array.isArray(organization)) {
               return { id: organizationId, type: null };
             }
-            const name = organization.localizedName?.trim() || organization.name?.trim() || `Organization ${organizationId}`;
+            const name =
+              (typeof organization.localizedName === "string" && organization.localizedName.trim()) ||
+              (typeof organization.name === "string" && organization.name.trim()) ||
+              undefined;
             return {
               id: organizationId,
               type: "organization" as const,
@@ -642,7 +657,11 @@ export function createLinkedInApiClient(host: LinkedInApiHost) {
           organizationUrn: buildOrganizationUrn(organization.id),
         });
         if (authorization === "denied") return undefined;
-        return authorization === "approved" && organization.type !== null ? organization : stored;
+        if (authorization !== "approved" || organization.type === null) return stored;
+        return {
+          ...organization,
+          name: organization.name ?? stored?.name ?? `Organization ${organization.id}`,
+        };
       }),
     );
 
