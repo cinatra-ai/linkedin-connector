@@ -29,11 +29,9 @@
 // ADDITIVE members beyond the SDK `HostLinkedInConnectionService` contract
 // (resolved STRUCTURALLY by core, the `HostExternalMcpRegistrySetupSurface`
 // precedent — no packages/sdk-extensions change):
-//   - `saveAccountFromNangoConnection` — the linkedin branch of the host's
-//     BLOCKING nango-connection materializer re-points here at core eviction.
-//     Deliberately NOT registered as a second `nango-connection-materializer`
-//     provider now: the nango dispatch runs EVERY provider, so a second
-//     linkedin handler would double-materialize each save during the interim.
+//   - `saveAccountFromNangoConnection` — core removes its LinkedIn handler
+//     when it updates this connector's pin. While both handlers run, the
+//     second save updates the same account row without creating a duplicate.
 //   - `getLoggingSettings` — the telemetry-page read (`enabled` + the
 //     host-owned #981 capture directory).
 //
@@ -63,6 +61,17 @@ import {
 } from "./linkedin-api";
 
 const PACKAGE_NAME = "@cinatra-ai/linkedin-connector";
+
+type NangoConnectionMaterializer = {
+  materialize(input: {
+    connectorKey: string;
+    providerConfigKey: string;
+    connectionId: string;
+    siteUrl?: string;
+    scope?: "app" | "user";
+    userId?: string;
+  }): Promise<{ handled: boolean }>;
+};
 
 /** The #981 capture channel the relocated client logs request/response
  * entries under (pre-relocation: the core client's `data/logs/linkedin-api`
@@ -151,9 +160,8 @@ function buildPublishedLinkedInConnectionService(client: LinkedInApiClient) {
       content: string;
       userId?: string;
     }) => client.publishPost(input),
-    // ADDITIVE — the linkedin branch of the host's BLOCKING nango
-    // connection-save materializer (row upsert; the return row is deliberately
-    // dropped so token-adjacent material never rides the published surface).
+    // Core's LinkedIn handler still calls this member until the pin update.
+    // Keep the saved row private to the client.
     saveAccountFromNangoConnection: async (input: {
       providerConfigKey: string;
       connectionId: string;
@@ -201,6 +209,18 @@ export function register(ctx: ExtensionHostContext): void {
   ctx.capabilities.registerProvider("@cinatra-ai/host:linkedin-connection", {
     packageName: PACKAGE_NAME,
     impl: service,
+  });
+
+  const materializer: NangoConnectionMaterializer = {
+    async materialize({ connectorKey, providerConfigKey, connectionId }) {
+      if (connectorKey !== "linkedin") return { handled: false };
+      await client.saveAccountFromNangoConnection({ providerConfigKey, connectionId });
+      return { handled: true };
+    },
+  };
+  ctx.capabilities.registerProvider("nango-connection-materializer", {
+    packageName: PACKAGE_NAME,
+    impl: materializer,
   });
 
   // Bind the host deps slot — now to the connector-owned client (via the

@@ -14,6 +14,7 @@
 import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
 
 import { register } from "../register";
+import type { LinkedInAccountConnection } from "../linkedin-api";
 import {
   getLinkedInDeps,
   registerLinkedInConnector,
@@ -84,6 +85,53 @@ function activateWithServices(
   return { registerProvider, resolveProviders, captured, warn };
 }
 
+function stubLinkedInProfile() {
+  const fetchMock = vi
+    .fn()
+    // userinfo
+    .mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      headers: { get: () => null },
+      json: async () => ({ sub: "m-1", name: "Ada Lovelace" }),
+      text: async () => "",
+    })
+    // organizationAcls — no managed organizations
+    .mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      headers: { get: () => null },
+      json: async () => ({ elements: [] }),
+      text: async () => "",
+    });
+  vi.stubGlobal("fetch", fetchMock);
+}
+
+const linkedInInput = {
+  connectorKey: "linkedin",
+  providerConfigKey: "cinatra-linkedin",
+  connectionId: "conn-1",
+};
+
+function activateMaterializer(nango = buildNango()) {
+  const store = { linkedin: { accounts: [] as LinkedInAccountConnection[] } };
+  const config = buildConfig(store);
+  const gate = buildGate();
+  const { registerProvider, resolveProviders } = activateWithServices({
+    "@cinatra-ai/host:connector-config": config,
+    "nango-system": nango,
+    "@cinatra-ai/host:instance-connection-gate": gate,
+  });
+  const provider = registerProvider.mock.calls.find(
+    ([capability]) => capability === "nango-connection-materializer",
+  )?.[1];
+  expect(provider?.packageName).toBe("@cinatra-ai/linkedin-connector");
+  const materializer = provider.impl as {
+    materialize(input: typeof linkedInInput): Promise<{ handled: boolean }>;
+  };
+  return { materializer, store, config, gate, nango, resolveProviders };
+}
+
 /** A stored legacy account row CARRYING token material — the published rows
  * must strip it. */
 const STORED_ACCOUNT = {
@@ -133,12 +181,71 @@ describe("register(ctx) — provider registrations + deps binding (cinatra#975 W
     expect(resolveProviders).not.toHaveBeenCalled();
   });
 
-  it("registers its connection and its publish road only, no writer of post drafts (cinatra-ai/cinatra#4529)", () => {
+  it("registers its connection, materializer and publish provider without a post draft writer (cinatra-ai/cinatra#4529)", () => {
     const { registerProvider } = activateWithServices({});
     expect(registerProvider.mock.calls.map(([capability]) => capability)).toEqual([
       "social-post",
       "@cinatra-ai/host:linkedin-connection",
+      "nango-connection-materializer",
     ]);
+  });
+
+  it("materializes a LinkedIn account without invoking the use gate", async () => {
+    const { materializer, store, gate, nango } = activateMaterializer();
+    stubLinkedInProfile();
+
+    await expect(materializer.materialize(linkedInInput)).resolves.toEqual({ handled: true });
+    expect(nango.getNangoConnection).toHaveBeenCalledWith(
+      "cinatra-linkedin",
+      "conn-1",
+      expect.any(Object),
+    );
+    expect(store.linkedin.accounts).toMatchObject([
+      { id: "conn-1", memberId: "m-1", name: "Ada Lovelace" },
+    ]);
+    expect(gate.enforceInstanceConnectionUse).not.toHaveBeenCalled();
+    expect(gate.enforcePerUserInstanceConnectionUse).not.toHaveBeenCalled();
+  });
+
+  it("declines other connectors without resolving host services or writing config", async () => {
+    const { materializer, resolveProviders, config } = activateMaterializer();
+    await expect(
+      materializer.materialize({ ...linkedInInput, connectorKey: "github" }),
+    ).resolves.toEqual({ handled: false });
+    expect(resolveProviders).not.toHaveBeenCalled();
+    expect(config.write).not.toHaveBeenCalled();
+  });
+
+  it("propagates a missing Nango access token error without writing config", async () => {
+    const nango = buildNango({
+      getNangoConnection: vi.fn(async () => ({ credentials: { type: "OAUTH2" } })),
+    });
+    const { materializer, config } = activateMaterializer(nango);
+    await expect(materializer.materialize(linkedInInput)).rejects.toThrow(
+      "Unable to load the LinkedIn access token from Nango.",
+    );
+    expect(config.write).not.toHaveBeenCalled();
+  });
+
+  it("updates the same account and preserves its creation time on a second save", async () => {
+    const { materializer, store } = activateMaterializer();
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      vi.setSystemTime(new Date("2026-01-01T00:00:00Z"));
+      stubLinkedInProfile();
+      await materializer.materialize(linkedInInput);
+      const { id, createdAt } = store.linkedin.accounts[0];
+      expect(createdAt).toBe("2026-01-01T00:00:00.000Z");
+
+      vi.setSystemTime(new Date("2026-01-02T00:00:00Z"));
+      stubLinkedInProfile();
+      await materializer.materialize(linkedInInput);
+      expect(store.linkedin.accounts).toMatchObject([
+        { id, createdAt, updatedAt: "2026-01-02T00:00:00.000Z" },
+      ]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("deps route through the connector-owned client: config-backed rows, token-STRIPPED", async () => {
@@ -320,25 +427,7 @@ describe("register(ctx) — provider registrations + deps binding (cinatra#975 W
     const store: Record<string, unknown> = { linkedin: { accounts: [] } };
     const gate = buildGate();
     const nango = buildNango();
-    const fetchMock = vi
-      .fn()
-      // userinfo
-      .mockResolvedValueOnce({
-        ok: true,
-        status: 200,
-        headers: { get: () => null },
-        json: async () => ({ sub: "m-1", name: "Ada Lovelace" }),
-        text: async () => "",
-      })
-      // organizationAcls — no managed organizations
-      .mockResolvedValueOnce({
-        ok: true,
-        status: 200,
-        headers: { get: () => null },
-        json: async () => ({ elements: [] }),
-        text: async () => "",
-      });
-    vi.stubGlobal("fetch", fetchMock);
+    stubLinkedInProfile();
 
     const { registerProvider } = activateWithServices({
       "@cinatra-ai/host:connector-config": buildConfig(store),
