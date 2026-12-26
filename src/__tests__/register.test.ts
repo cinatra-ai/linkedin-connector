@@ -288,16 +288,18 @@ describe("register(ctx) — provider registrations + deps binding (cinatra#975 W
     const two = { id: "2", type: "organization", name: "Org Two", urn: "urn:li:organization:2" };
 
     function stubOrganizations(options: {
-      list?: "timeout" | "empty";
+      memberId?: string;
+      list?: "timeout" | "empty" | unknown[];
       detailFailure?: string;
       authorizationFailure?: string;
       denied?: string;
     } = {}) {
       vi.stubGlobal("fetch", async (url: string) => {
         const path = decodeURIComponent(new URL(url).pathname);
-        if (path === "/v2/userinfo") return Response.json({ sub: member.id, name: member.name });
+        if (path === "/v2/userinfo") return Response.json({ sub: options.memberId ?? member.id, name: member.name });
         if (path === "/v2/organizationAcls") {
           if (options.list === "timeout") throw new DOMException("Timed out", "TimeoutError");
+          if (Array.isArray(options.list)) return Response.json({ elements: options.list });
           const organizations = options.list === "empty" ? [] : [one, two];
           return Response.json({ elements: organizations.map(({ urn }) => ({ organization: urn })) });
         }
@@ -331,6 +333,31 @@ describe("register(ctx) — provider registrations + deps binding (cinatra#975 W
       expect(store.linkedin.accounts[0].destinations).toEqual([member, one, two]);
     });
 
+    it("keeps both organizations when the only list entry has no target", async () => {
+      const { materializer, store } = await saveWithBothOrganizations();
+      stubOrganizations({ list: [{}] });
+      await materializer.materialize(linkedInInput);
+      expect(store.linkedin.accounts[0].destinations).toEqual([member, one, two]);
+    });
+
+    it("removes a denied organization and keeps the unlisted one when a target is malformed", async () => {
+      const { materializer, store } = await saveWithBothOrganizations();
+      stubOrganizations({
+        list: [{ organizationalTarget: one.urn }, { organizationTarget: "urn:li:organization:3x" }],
+        denied: one.id,
+      });
+      await materializer.materialize(linkedInInput);
+      expect(store.linkedin.accounts[0].destinations).toEqual([member, two]);
+    });
+
+    // red-first-pin: removes both organizations when the list contains only a person URN
+    it("removes both organizations when the list contains only a person URN", async () => {
+      const { materializer, store } = await saveWithBothOrganizations();
+      stubOrganizations({ list: [{ organization: "urn:li:person:m-1" }] });
+      await materializer.materialize(linkedInInput);
+      expect(store.linkedin.accounts[0].destinations).toEqual([member]);
+    });
+
     // red-first-pin: removes both organizations when the list is empty
     it("removes both organizations when the list is empty", async () => {
       const { materializer, store } = await saveWithBothOrganizations();
@@ -354,11 +381,37 @@ describe("register(ctx) — provider registrations + deps binding (cinatra#975 W
       expect(store.linkedin.accounts[0].destinations).toEqual([member, one]);
     });
 
-    it("keeps an organization when its detail request fails", async () => {
+    it("removes a denied organization when its detail request fails", async () => {
+      const { materializer, store } = await saveWithBothOrganizations();
+      stubOrganizations({ detailFailure: one.id, denied: one.id });
+      await materializer.materialize(linkedInInput);
+      expect(store.linkedin.accounts[0].destinations).toEqual([member, two]);
+    });
+
+    // red-first-pin: keeps an approved organization when its detail request fails
+    it("keeps an approved organization when its detail request fails", async () => {
       const { materializer, store } = await saveWithBothOrganizations();
       stubOrganizations({ detailFailure: one.id });
       await materializer.materialize(linkedInInput);
       expect(store.linkedin.accounts[0].destinations).toEqual([member, one, two]);
+    });
+
+    // red-first-pin: saves only the new member when the same connection changes members and the list request fails
+    it("saves only the new member when the same connection changes members and the list request fails", async () => {
+      const { materializer, store } = await saveWithBothOrganizations();
+      const next = { ...member, id: "m-2" };
+      stubOrganizations({ memberId: next.id, list: "timeout" });
+      await materializer.materialize(linkedInInput);
+      expect(store.linkedin.accounts[0].destinations).toEqual([next]);
+    });
+
+    // red-first-pin: saves only newly confirmed organizations when the same connection changes members
+    it("saves only newly confirmed organizations when the same connection changes members", async () => {
+      const { materializer, store } = await saveWithBothOrganizations();
+      const next = { ...member, id: "m-2" };
+      stubOrganizations({ memberId: next.id, authorizationFailure: one.id });
+      await materializer.materialize(linkedInInput);
+      expect(store.linkedin.accounts[0].destinations).toEqual([next, two]);
     });
   });
 

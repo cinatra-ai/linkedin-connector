@@ -5,6 +5,7 @@ project's merged pull request and release-tag history.
 
 ## Unreleased
 
+- Organization lookups retain stored destinations when information is incomplete and remove those denied authorization.
 - Fixed: `linkedin_post_publish` says whether the post went out. A failure before the post, and a refusal by LinkedIn, are thrown as a refusal; an answer that leaves it open is an error that says that the post may be out.
 - Fixed: a post with an empty field is refused on every road before anything goes out, not only by the tool.
 - The connector now registers its own Nango materializer to save LinkedIn accounts.

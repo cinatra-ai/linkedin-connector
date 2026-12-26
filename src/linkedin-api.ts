@@ -263,14 +263,6 @@ function buildLinkedInHeaders(accessToken: string) {
   };
 }
 
-function extractOrganizationId(value: unknown) {
-  if (typeof value !== "string") {
-    return "";
-  }
-  const match = value.match(/urn:li:organization:(\d+)/i);
-  return match?.[1] ?? "";
-}
-
 function buildMemberUrn(memberId: string) {
   return `urn:li:person:${memberId}`;
 }
@@ -558,20 +550,23 @@ export function createLinkedInApiClient(host: LinkedInApiHost) {
       if (!Array.isArray(aclPayload?.elements)) {
         return null;
       }
-      const organizationIds = Array.from(
-        new Set(
-          aclPayload.elements
-            .map((entry) =>
-              extractOrganizationId(
-                entry?.organization ?? entry?.organizationalTarget ?? entry?.organizationTarget,
-              ),
-            )
-            .filter(Boolean),
-        ),
-      );
+      const organizationIds = new Set<string>();
+      let complete = true;
+      for (const entry of aclPayload.elements) {
+        const target = entry?.organization ?? entry?.organizationalTarget ?? entry?.organizationTarget;
+        const urn = typeof target === "string" && /^urn:li:([^:\s]+):([^:\s]+)$/i.exec(target);
+        if (!urn) {
+          complete = false;
+          continue;
+        }
+        const [, kind, id] = urn;
+        if (kind.toLowerCase() !== "organization") continue;
+        if (/^\d+$/.test(id)) organizationIds.add(id);
+        else complete = false;
+      }
 
-      return await Promise.all(
-        organizationIds.map(async (organizationId) => {
+      const organizations = await Promise.all(
+        Array.from(organizationIds, async (organizationId) => {
           try {
             const organization = await fetchLinkedInJson<LinkedInOrganizationResponse>(
               `https://api.linkedin.com/v2/organizations/${encodeURIComponent(organizationId)}`,
@@ -592,6 +587,7 @@ export function createLinkedInApiClient(host: LinkedInApiHost) {
           }
         }),
       );
+      return { organizations, organizationIds, complete };
     } catch {
       return null;
     }
@@ -628,23 +624,23 @@ export function createLinkedInApiClient(host: LinkedInApiHost) {
 
     const memberUrn = buildMemberUrn(input.memberId);
     const authorizedOrganizations = await Promise.all(
-      administeredOrganizations.map(async (organization) => {
+      administeredOrganizations.organizations.map(async (organization) => {
         const stored = input.storedOrganizations.find((entry) => entry.id === organization.id);
-        if (organization.type === null) {
-          return stored;
-        }
         const approved = await memberCanCreateOrganicOrganizationPost({
           accessToken: input.accessToken,
           memberUrn,
-          organizationUrn: organization.urn,
+          organizationUrn: buildOrganizationUrn(organization.id),
         });
-        if (approved === null) {
-          return stored;
-        }
-        return approved ? organization : undefined;
+        if (approved === false) return undefined;
+        return approved && organization.type !== null ? organization : stored;
       }),
     );
 
+    if (!administeredOrganizations.complete) {
+      authorizedOrganizations.push(
+        ...input.storedOrganizations.filter((entry) => !administeredOrganizations.organizationIds.has(entry.id)),
+      );
+    }
     return authorizedOrganizations.filter((entry): entry is LinkedInDestination => entry !== undefined);
   }
 
