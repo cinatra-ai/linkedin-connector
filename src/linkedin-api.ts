@@ -282,6 +282,17 @@ function isCompleteOrganizationPage(payload: Record<string, unknown>) {
   );
 }
 
+function readLinkedInAddress(value: unknown) {
+  if (typeof value !== "string") return null;
+  const match = /^urn:li:(organization|organizationBrand|person):([a-z0-9_-]+)$/i.exec(value);
+  if (!match) return null;
+
+  const kind = match[1].toLowerCase();
+  const id = match[2];
+  if (kind !== "person" && !/^[1-9]\d*$/.test(id)) return null;
+  return { kind, id };
+}
+
 function readOrganizationList(payload: unknown) {
   if (!isPlainObject(payload) || !Object.hasOwn(payload, "elements") || !Array.isArray(payload.elements)) return null;
 
@@ -292,24 +303,19 @@ function readOrganizationList(payload: unknown) {
       complete = false;
       continue;
     }
-    let address: string | undefined;
+    let address: ReturnType<typeof readLinkedInAddress> = null;
     for (const key of ["organization", "organizationalTarget", "organizationTarget"]) {
       if (!Object.hasOwn(entry, key)) continue;
-      const value = entry[key];
-      const match = typeof value === "string" && /^urn:li:([a-z]+):([a-z0-9_-]+)$/i.exec(value);
-      if (!match) {
+      const current = readLinkedInAddress(entry[key]);
+      if (!current) {
         complete = false;
         continue;
       }
-      const normalized = match[0].toLowerCase();
-      if (address !== undefined && address !== normalized) complete = false;
-      address = normalized;
-      const kind = match[1].toLowerCase();
-      if (kind !== "organization" && kind !== "organizationbrand") continue;
-      if (!/^[1-9]\d*$/.test(match[2])) complete = false;
-      else if (kind === "organization") ids.add(match[2]);
+      if (address && (address.kind !== current.kind || address.id !== current.id)) complete = false;
+      address = current;
+      if (current.kind === "organization") ids.add(current.id);
     }
-    if (address === undefined) complete = false;
+    if (!address) complete = false;
   }
   return { ids, complete };
 }

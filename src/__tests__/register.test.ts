@@ -293,6 +293,8 @@ describe("register(ctx) — provider registrations + deps binding (cinatra#975 W
     const thirdEntry = { organization: three.urn };
     const personEntry = { organization: "urn:li:person:abCdEf" };
 
+    const unknownEntry = { organization: "urn:li:foo:1" };
+
     // https://learn.microsoft.com/en-us/linkedin/marketing/community-management/organizations/organization-access-control-by-role
     // https://learn.microsoft.com/en-us/linkedin/shared/api-guide/concepts/pagination
     const page = { count: 10, start: 0, links: [] };
@@ -319,9 +321,11 @@ describe("register(ctx) — provider registrations + deps binding (cinatra#975 W
       authorizationFailure?: string;
       denied?: string;
     } = {}) {
+      const listRequest = vi.fn();
       vi.stubGlobal("fetch", async (url: string) => {
         const path = decodeURIComponent(new URL(url).pathname);
         if (path === "/v2/userinfo") return Response.json({ sub: member.id, name: member.name });
+        if (path.endsWith("/organizationAcls")) listRequest();
         if (path === "/v2/organizationAcls") {
           if (options.list === "timeout") throw new DOMException("Timed out", "TimeoutError");
           const elements = options.list === "empty" ? [] : options.list ?? [firstEntry, secondEntry];
@@ -342,6 +346,7 @@ describe("register(ctx) — provider registrations + deps binding (cinatra#975 W
         }
         throw new Error(`Unexpected request ${url}`);
       });
+      return listRequest;
     }
 
     async function saveWithBothOrganizations() {
@@ -431,7 +436,7 @@ describe("register(ctx) — provider registrations + deps binding (cinatra#975 W
     });
 
     it.each([
-      { title: "no address", entry: {} },
+      { title: "an unknown kind", entry: unknownEntry },
       { title: "null", entry: null },
       { title: "a string", entry: one.urn },
       { title: "an invalid kind", entry: { organization: "urn:li:<invalid>:1" } },
@@ -508,13 +513,6 @@ describe("register(ctx) — provider registrations + deps binding (cinatra#975 W
       expect(store.linkedin.accounts[0].destinations).toEqual(stored);
     });
 
-    it("keeps both organizations when an empty page reports two entries", async () => {
-      const { materializer, store } = await saveWithBothOrganizations();
-      stubOrganizations({ list: [], paging: { ...page, total: 2 } });
-      await materializer.materialize(linkedInInput);
-      expect(store.linkedin.accounts[0].destinations).toEqual(stored);
-    });
-
     it("keeps the unlisted organization when the list includes metadata", async () => {
       const { materializer, store } = await saveWithBothOrganizations();
       stubOrganizations({ list: [firstEntry], extraFields: { metadata: { nextPageToken: "example" } } });
@@ -527,6 +525,34 @@ describe("register(ctx) — provider registrations + deps binding (cinatra#975 W
       stubOrganizations({ list: [{ ...firstEntry, organizationTarget: three.urn }] });
       await materializer.materialize(linkedInInput);
       expect(store.linkedin.accounts[0].destinations).toEqual([member, one, three, two]);
+    });
+
+    it.each([
+      { title: "a missing address", list: [firstEntry, {}], paging: { ...page, total: 2 } },
+      { title: "an unknown kind", list: [unknownEntry], paging: { ...page, total: 1 } },
+      {
+        title: "person ids that differ in case",
+        list: [{ ...personEntry, organizationTarget: "urn:li:person:abcdef" }],
+        paging: { ...page, total: 1 },
+      },
+      { title: "an empty list without paging", list: [], paging: undefined },
+      { title: "an empty list with total 1", list: [], paging: { ...page, total: 1 } },
+      { title: "an empty list with a next link", list: [], paging: { ...nextPage, total: 0 } },
+      { title: "one entry with a next link", list: [personEntry], paging: { ...nextPage, total: 1 } },
+    ])("keeps every stored organization when a page looks complete but is not ($title)", async ({ list, paging }) => {
+      const { materializer, store } = await saveWithBothOrganizations();
+      const listRequest = stubOrganizations({ list, paging });
+      await materializer.materialize(linkedInInput);
+      expect(store.linkedin.accounts[0].destinations).toEqual(stored);
+      expect(listRequest).toHaveBeenCalledTimes(1);
+    });
+
+    // red-first-pin: removes both organizations when person addresses differ only in prefix and kind case
+    it("removes both organizations when person addresses differ only in prefix and kind case", async () => {
+      const { materializer, store } = await saveWithBothOrganizations();
+      stubOrganizations({ list: [{ ...personEntry, organizationTarget: "URN:LI:PERSON:abCdEf" }] });
+      await materializer.materialize(linkedInInput);
+      expect(store.linkedin.accounts[0].destinations).toEqual([member]);
     });
 
     // red-first-pin: removes the second organization with $title
