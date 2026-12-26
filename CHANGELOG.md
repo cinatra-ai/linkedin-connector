@@ -6,6 +6,7 @@ project's merged pull request and release-tag history.
 ## Unreleased
 
 - Fixed: `linkedin_post_publish` says whether the post went out. A failure before the post, and a refusal by LinkedIn, are thrown as a refusal; an answer that leaves it open is an error that says that the post may be out.
+- Fixed: a post with an empty field is refused on every road before anything goes out, not only by the tool.
 - Changed: `cinatra/logo.svg` is now the LinkedIn [in] mark in LinkedIn blue.
 
 ## v0.1.7 — 2026-09-16

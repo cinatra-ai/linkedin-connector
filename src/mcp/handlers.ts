@@ -6,6 +6,7 @@ import type { ExtensionPrimitiveRequest } from "@cinatra-ai/sdk-extensions";
 // of importing `@/lib/linkedin-api`. Account rows arrive token-stripped by
 // contract; `publishPost` is the WRITER, reached only through the host's MCP
 // dispatch + actor gating — the identical posture the static import carried.
+import { publishInputSchema } from "../publish-input";
 import { beforePublish } from "../publish-refusal";
 import { getLinkedInDeps } from "../deps";
 
@@ -20,12 +21,8 @@ export const destinationsSchema = z.object({
 // `linkedinUserId` is intentionally absent from this input schema; `accountId`
 // selects the target account WITHIN the trusted user's scope (or a shared
 // app-scope account) and is not an identity.
-export const publishPostSchema = z.object({
-  accountId: z.string().min(1),
-  destinationType: z.enum(["member", "organization"]),
-  destinationId: z.string().min(1),
-  content: z.string().min(1),
-});
+const { linkedinAccountId, ...postFields } = publishInputSchema.shape;
+export const publishPostSchema = z.object({ accountId: linkedinAccountId, ...postFields });
 
 /**
  * Read the trusted user id from the host-built request actor. The actor is
@@ -83,13 +80,16 @@ export function createLinkedInPrimitiveHandlers() {
     },
 
     "linkedin_post_publish": async (request: ExtensionPrimitiveRequest<unknown>) => {
-      const { accountId, ...rest } = await beforePublish(async () => {
+      await beforePublish(async () => {
         rejectModelSuppliedUserId(request.input, "linkedin_post_publish");
-        return publishPostSchema.parse(request.input);
       });
+      // The shared publisher checks these fields before looking up the account.
+      const input = (request.input ?? {}) as z.input<typeof publishPostSchema>;
       return getLinkedInDeps().publishPost({
-        ...rest,
-        linkedinAccountId: accountId,
+        linkedinAccountId: input.accountId,
+        destinationType: input.destinationType,
+        destinationId: input.destinationId,
+        content: input.content,
         userId: trustedUserIdFromActor(request.actor),
       });
     },

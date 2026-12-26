@@ -26,6 +26,7 @@
 // `fetchWithTimeout` is a pure relocated copy (`./lib/fetch-with-timeout`) —
 // a neutral helper, not a host surface.
 
+import { checkPublishInput } from "./publish-input";
 import { beforePublish, PublishRefusal } from "./publish-refusal";
 import { fetchWithTimeout } from "./lib/fetch-with-timeout";
 
@@ -900,7 +901,8 @@ export function createLinkedInApiClient(host: LinkedInApiHost) {
   }) {
     const endpoint = "https://api.linkedin.com/v2/ugcPosts";
     const request = await beforePublish(async (): Promise<RequestInit> => {
-      const account = await readLinkedInAccountById(input.linkedinAccountId);
+      const post = checkPublishInput(input);
+      const account = await readLinkedInAccountById(post.linkedinAccountId);
       let accessToken = "";
       let memberId = "";
 
@@ -909,7 +911,7 @@ export function createLinkedInApiClient(host: LinkedInApiHost) {
         memberId = account.memberId;
       } else if (input.userId) {
         const userConnection = await readLinkedInUserConnection({
-          connectionId: input.linkedinAccountId,
+          connectionId: post.linkedinAccountId,
           userId: input.userId,
         });
         if (!userConnection) {
@@ -926,8 +928,8 @@ export function createLinkedInApiClient(host: LinkedInApiHost) {
       }
 
       const author =
-        input.destinationType === "organization"
-          ? buildOrganizationUrn(input.destinationId)
+        post.destinationType === "organization"
+          ? buildOrganizationUrn(post.destinationId)
           : buildMemberUrn(memberId);
 
       const body = {
@@ -936,7 +938,7 @@ export function createLinkedInApiClient(host: LinkedInApiHost) {
         specificContent: {
           "com.linkedin.ugc.ShareContent": {
             shareCommentary: {
-              text: input.content,
+              text: post.content,
             },
             shareMediaCategory: "NONE",
           },

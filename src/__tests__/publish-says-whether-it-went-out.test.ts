@@ -1,7 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { linkedInSocialMediaConnector } from "../connector";
 import { _resetLinkedInDepsForTests, getLinkedInDeps } from "../deps";
-import { publishPostSchema } from "../mcp/handlers";
 import { registerLinkedInPrimitives } from "../mcp/registry";
 import { register } from "../register";
 
@@ -14,7 +13,9 @@ const post = {
 const postUrn = "urn:li:share:7";
 const postUrl = "https://www.linkedin.com/feed/update/urn%3Ali%3Ashare%3A7/";
 const endpoint = "https://api.linkedin.com/v2/ugcPosts";
-type Road = "tool" | "social";
+const roads = ["tool", "social", "service"] as const;
+type Road = typeof roads[number];
+type Connection = Pick<ReturnType<typeof getLinkedInDeps>, "publishPost">;
 type Tool = (input: unknown) => Promise<unknown>;
 
 function activate(road: Road, options: {
@@ -56,9 +57,12 @@ function activate(road: Road, options: {
       throw new Error("Capture failed.");
     }
   });
+  const providers = new Map<string, unknown>();
   register({
     capabilities: {
-      registerProvider: vi.fn(),
+      registerProvider: (key: string, provider: { impl: unknown }) => {
+        providers.set(key, provider.impl);
+      },
       resolveProviders: (key: string) => [{ impl: services[key] }],
     },
     logger: { capture },
@@ -79,9 +83,16 @@ function activate(road: Road, options: {
     throw new Error("Unexpected request.");
   });
   vi.stubGlobal("fetch", fetchMock);
-  const publish = (input: unknown = post) => road === "tool"
-    ? tools.get("linkedin_post_publish")!(input)
-    : linkedInSocialMediaConnector.publish(post, { userId: options.userId });
+  const publish = (input: unknown = post) => {
+    if (road === "tool") return tools.get("linkedin_post_publish")!(input);
+    const value = input as Parameters<typeof linkedInSocialMediaConnector.publish>[0];
+    if (road === "social") {
+      return linkedInSocialMediaConnector.publish(value, { userId: options.userId });
+    }
+    const service = providers.get("@cinatra-ai/host:linkedin-connection") as Connection;
+    const { accountId, ...fields } = value;
+    return service.publishPost({ ...fields, linkedinAccountId: accountId, userId: options.userId });
+  };
   return { publish, answer, capture, fetchMock };
 }
 
@@ -121,8 +132,34 @@ const preparationFailures = [
   { title: "request log failure", options: { failLog: "request" as const }, message: "Capture failed." },
 ];
 
-for (const road of ["tool", "social"] as const) {
+function without(field: keyof typeof post) {
+  const input: Partial<typeof post> = { ...post };
+  delete input[field];
+  return input;
+}
+
+const invalidInputs = [
+  { title: "empty account", input: { ...post, accountId: "" }, names: "accountId" },
+  { title: "empty type", input: { ...post, destinationType: "" }, names: "destinationType" },
+  { title: "empty organization destination", input: { ...post, destinationType: "organization", destinationId: "" }, names: "destinationId" },
+  { title: "empty member destination", input: { ...post, destinationId: "" }, names: "destinationId" },
+  { title: "empty content", input: { ...post, content: "" }, names: "content" },
+  { title: "missing account", input: without("accountId"), names: "accountId" },
+  { title: "missing type", input: without("destinationType"), names: "destinationType" },
+  { title: "missing destination", input: without("destinationId"), names: "destinationId" },
+  { title: "missing content", input: without("content"), names: "content" },
+  { title: "unknown type", input: { ...post, destinationType: "group" }, names: "destinationType" },
+  { title: "two invalid fields", input: { ...post, content: "", accountId: "" }, names: "accountId, content" },
+];
+
+for (const road of roads) {
   describe(road, () => {
+    it.each(invalidInputs)("refuses $title without a request", async ({ input, names }) => {
+      const h = activate(road);
+      await refused(h.publish(input), `Nothing was posted: the post has no valid ${names}.`);
+      expect(h.fetchMock).not.toHaveBeenCalled();
+    });
+
     it.each(preparationFailures)("refuses before POST on $title", async ({ options, message }) => {
       const h = activate(road, options);
       await refused(h.publish(), message);
@@ -158,9 +195,20 @@ for (const road of ["tool", "social"] as const) {
       await unclear(h, noId);
     });
 
-    const receipt = road === "tool"
-      ? { structuredContent: { postUrn, postUrl } }
-      : { providerId: "linkedin", providerPostId: postUrn, providerPostUrl: postUrl };
+    const receipt = {
+      tool: { structuredContent: { postUrn, postUrl } },
+      social: { providerId: "linkedin", providerPostId: postUrn, providerPostUrl: postUrl },
+      service: { postUrn, postUrl },
+    }[road];
+
+    it("posts without following redirects", async () => {
+      const h = activate(road);
+      await h.publish();
+      expect(h.fetchMock).toHaveBeenCalledWith(endpoint, expect.objectContaining({
+        method: "POST",
+        redirect: "manual",
+      }));
+    });
 
     it("prefers the body id", async () => {
       const h = activate(road);
@@ -231,12 +279,10 @@ it("refuses a supplied linkedinUserId before posting", async () => {
   expect(h.fetchMock).not.toHaveBeenCalled();
 });
 
-it("refuses invalid input before posting", async () => {
+it.each([null, "example"])("refuses non-object tool input %j", async (input) => {
   const h = activate("tool");
-  const input = { ...post, content: "" };
-  const parsed = publishPostSchema.safeParse(input);
-  if (parsed.success) throw new Error("Expected invalid input.");
-  await refused(h.publish(input), parsed.error.message);
+  await refused(h.publish(input),
+    "Nothing was posted: the post has no valid accountId, destinationType, destinationId, content.");
   expect(h.fetchMock).not.toHaveBeenCalled();
 });
 
