@@ -85,7 +85,7 @@ function activateWithServices(
   return { registerProvider, resolveProviders, captured, warn };
 }
 
-function stubLinkedInProfile() {
+function stubLinkedInProfile(name = "Ada Lovelace") {
   const fetchMock = vi
     .fn()
     // userinfo
@@ -93,7 +93,7 @@ function stubLinkedInProfile() {
       ok: true,
       status: 200,
       headers: { get: () => null },
-      json: async () => ({ sub: "m-1", name: "Ada Lovelace" }),
+      json: async () => ({ sub: "m-1", name }),
       text: async () => "",
     })
     // organizationAcls — no managed organizations
@@ -127,7 +127,9 @@ function activateMaterializer(nango = buildNango()) {
   )?.[1];
   expect(provider?.packageName).toBe("@cinatra-ai/linkedin-connector");
   const materializer = provider.impl as {
-    materialize(input: typeof linkedInInput): Promise<{ handled: boolean }>;
+    materialize(
+      input: typeof linkedInInput & { scope?: "app" | "user"; userId?: string },
+    ): Promise<{ handled: boolean }>;
   };
   return { materializer, store, config, gate, nango, resolveProviders };
 }
@@ -205,6 +207,38 @@ describe("register(ctx) — provider registrations + deps binding (cinatra#975 W
     ]);
     expect(gate.enforceInstanceConnectionUse).not.toHaveBeenCalled();
     expect(gate.enforcePerUserInstanceConnectionUse).not.toHaveBeenCalled();
+  });
+
+  it("handles user scope without saving a shared account or reading a token", async () => {
+    const { materializer, store, config, nango } = activateMaterializer();
+    stubLinkedInProfile("Test profile");
+
+    await expect(
+      materializer.materialize({ ...linkedInInput, scope: "user", userId: "user-1" }),
+    ).resolves.toEqual({ handled: true });
+    expect(nango.getNangoConnection).not.toHaveBeenCalled();
+    expect(config.write).not.toHaveBeenCalled();
+    expect(store.linkedin.accounts).toEqual([]);
+  });
+
+  // red-first-pin: saves a shared LinkedIn account for app scope
+  it("saves a shared LinkedIn account for app scope", async () => {
+    const { materializer, store } = activateMaterializer();
+    stubLinkedInProfile("Test profile");
+
+    await expect(
+      materializer.materialize({ ...linkedInInput, scope: "app" }),
+    ).resolves.toEqual({ handled: true });
+    expect(store.linkedin.accounts).toMatchObject([{ id: "conn-1", memberId: "m-1" }]);
+  });
+
+  // red-first-pin: saves a shared LinkedIn account when scope is omitted
+  it("saves a shared LinkedIn account when scope is omitted", async () => {
+    const { materializer, store } = activateMaterializer();
+    stubLinkedInProfile("Test profile");
+
+    await expect(materializer.materialize(linkedInInput)).resolves.toEqual({ handled: true });
+    expect(store.linkedin.accounts).toMatchObject([{ id: "conn-1", memberId: "m-1" }]);
   });
 
   it("declines other connectors without resolving host services or writing config", async () => {

@@ -212,8 +212,10 @@ export function register(ctx: ExtensionHostContext): void {
   });
 
   const materializer: NangoConnectionMaterializer = {
-    async materialize({ connectorKey, providerConfigKey, connectionId }) {
+    async materialize({ connectorKey, providerConfigKey, connectionId, scope }) {
       if (connectorKey !== "linkedin") return { handled: false };
+      // The gateway keeps personal connections in per-user records.
+      if (scope === "user") return { handled: true };
       await client.saveAccountFromNangoConnection({ providerConfigKey, connectionId });
       return { handled: true };
     },
