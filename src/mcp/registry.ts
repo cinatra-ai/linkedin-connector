@@ -1,5 +1,6 @@
 import { z } from "zod";
 import type { ExtensionMcpToolServer, ExtensionMcpToolResult } from "@cinatra-ai/sdk-extensions";
+import { beforePublish } from "../publish-refusal";
 import { createLinkedInPrimitiveHandlers, destinationsSchema, publishPostSchema } from "./handlers";
 
 // `linkedin_post_publish` binds the acted-on account to the TRUSTED actor of
@@ -88,7 +89,9 @@ export function registerLinkedInPrimitives(
       async (input: unknown): Promise<ExtensionMcpToolResult> => {
         // Build the actor SERVER-SIDE from the host-provided resolver; never
         // trust an inbound/model-supplied actor.
-        const resolved = resolveActor ? await resolveActor() : {};
+        // A refusal is thrown, never returned: a caller could take a returned one for a result.
+        const readActor: ConnectorActorResolver = resolveActor ?? (async () => ({}));
+        const resolved = await (name === "linkedin_post_publish" ? beforePublish(readActor) : readActor());
         const result = await handler({
           primitiveName: name,
           input,

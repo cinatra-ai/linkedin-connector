@@ -19,6 +19,6 @@ The connector owns its LinkedIn API client and registers it as the `@cinatra-ai/
 - `linkedin_status` — MCP tool: returns the current connection status
 - `linkedin_accounts_list` — MCP tool: lists connected accounts (no credentials returned)
 - `linkedin_destinations_list` — MCP tool: lists available member feeds and organization pages; accepts optional `accountId` filter
-- `linkedin_post_publish` — MCP tool: publishes a post; requires `accountId`, `destinationType` (`member` or `organization`), `destinationId`, and `content`; returns `postUrn`, `postUrl`, `publishedAt`
+- `linkedin_post_publish` — MCP tool: publishes a post; requires `accountId`, `destinationType` (`member` or `organization`), `destinationId`, and `content`; returns `postUrn`, `postUrl`, `publishedAt`. A refusal means nothing was posted. An unclear outcome raises an error saying the post may be out.
 - Nango provider key: `cinatra-linkedin`; host ports: `authSession`, `nango`, `capabilities`
 - Run `node extension-kind-gate.mjs --package-root .` before submitting a pull request

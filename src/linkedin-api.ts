@@ -26,6 +26,8 @@
 // `fetchWithTimeout` is a pure relocated copy (`./lib/fetch-with-timeout`) —
 // a neutral helper, not a host surface.
 
+import { checkPublishInput } from "./publish-input";
+import { beforePublish, PublishRefusal } from "./publish-refusal";
 import { fetchWithTimeout } from "./lib/fetch-with-timeout";
 
 const LINKEDIN_API_VERSION = "202603";
@@ -897,96 +899,119 @@ export function createLinkedInApiClient(host: LinkedInApiHost) {
     content: string;
     userId?: string;
   }) {
-    const account = await readLinkedInAccountById(input.linkedinAccountId);
-    let accessToken = "";
-    let memberId = "";
+    const endpoint = "https://api.linkedin.com/v2/ugcPosts";
+    const request = await beforePublish(async (): Promise<RequestInit> => {
+      const post = checkPublishInput(input);
+      const account = await readLinkedInAccountById(post.linkedinAccountId);
+      let accessToken = "";
+      let memberId = "";
 
-    if (account) {
-      accessToken = await resolveLinkedInAccessToken(account);
-      memberId = account.memberId;
-    } else if (input.userId) {
-      const userConnection = await readLinkedInUserConnection({
-        connectionId: input.linkedinAccountId,
-        userId: input.userId,
-      });
-      if (!userConnection) {
+      if (account) {
+        accessToken = await resolveLinkedInAccessToken(account);
+        memberId = account.memberId;
+      } else if (input.userId) {
+        const userConnection = await readLinkedInUserConnection({
+          connectionId: post.linkedinAccountId,
+          userId: input.userId,
+        });
+        if (!userConnection) {
+          throw new Error("LinkedIn account not found.");
+        }
+
+        accessToken = userConnection.accessToken;
+        memberId = (await readLinkedInMemberIdentity(accessToken, readSettings().organizationPosting === true)).memberId;
+        if (!memberId) {
+          throw new Error("Unable to load the LinkedIn member profile.");
+        }
+      } else {
         throw new Error("LinkedIn account not found.");
       }
 
-      accessToken = userConnection.accessToken;
-      memberId = (await readLinkedInMemberIdentity(accessToken, readSettings().organizationPosting === true)).memberId;
-      if (!memberId) {
-        throw new Error("Unable to load the LinkedIn member profile.");
-      }
-    } else {
-      throw new Error("LinkedIn account not found.");
+      const author =
+        post.destinationType === "organization"
+          ? buildOrganizationUrn(post.destinationId)
+          : buildMemberUrn(memberId);
+
+      const body = {
+        author,
+        lifecycleState: "PUBLISHED",
+        specificContent: {
+          "com.linkedin.ugc.ShareContent": {
+            shareCommentary: {
+              text: post.content,
+            },
+            shareMediaCategory: "NONE",
+          },
+        },
+        visibility: {
+          "com.linkedin.ugc.MemberNetworkVisibility": "PUBLIC",
+        },
+      };
+
+      await writeLinkedInLogFile({
+        label: "linkedin-publish-post",
+        kind: "request",
+        body: {
+          endpoint,
+          method: "POST",
+          body,
+        },
+      });
+
+      return {
+        method: "POST",
+        headers: {
+          ...buildLinkedInHeaders(accessToken),
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify(body),
+        cache: "no-store",
+        redirect: "manual",
+      };
+    });
+
+    let response: Response;
+    try {
+      response = await fetchWithTimeout(endpoint, request);
+    } catch {
+      throw new Error("LinkedIn did not answer the publish request, so the post may be out. Check LinkedIn before you publish it again.");
     }
 
-    const author =
-      input.destinationType === "organization"
-        ? buildOrganizationUrn(input.destinationId)
-        : buildMemberUrn(memberId);
-
-    const endpoint = "https://api.linkedin.com/v2/ugcPosts";
-    const body = {
-      author,
-      lifecycleState: "PUBLISHED",
-      specificContent: {
-        "com.linkedin.ugc.ShareContent": {
-          shareCommentary: {
-            text: input.content,
-          },
-          shareMediaCategory: "NONE",
-        },
-      },
-      visibility: {
-        "com.linkedin.ugc.MemberNetworkVisibility": "PUBLIC",
-      },
-    };
-
-    await writeLinkedInLogFile({
-      label: "linkedin-publish-post",
-      kind: "request",
-      body: {
-        endpoint,
-        method: "POST",
-        body,
-      },
-    });
-
-    const response = await fetchWithTimeout(endpoint, {
-      method: "POST",
-      headers: {
-        ...buildLinkedInHeaders(accessToken),
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify(body),
-      cache: "no-store",
-    });
-
-    const text = await response.text();
+    const { status } = response;
+    const headerId = response.headers.get("x-restli-id");
+    const text = await response.text().catch(() => null);
     let payload: LinkedInPublishResponse | null = null;
     try {
-      payload = text ? (JSON.parse(text) as LinkedInPublishResponse) : null;
+      payload = text ? JSON.parse(text) : null;
     } catch {
-      payload = null;
+      // Keep the raw text for the log.
     }
 
-    await writeLinkedInLogFile({
-      label: "linkedin-publish-post",
-      kind: "response",
-      body: {
-        status: response.status,
-        headers: {
-          "x-restli-id": response.headers.get("x-restli-id"),
+    try {
+      await writeLinkedInLogFile({
+        label: "linkedin-publish-post",
+        kind: "response",
+        body: {
+          status,
+          headers: { "x-restli-id": headerId },
+          body: payload ?? text,
         },
-        body: payload ?? text,
-      },
-    });
+      });
+    } catch {
+      console.warn("[linkedin-connector] the answer to a publish could not be logged");
+    }
 
-    const postUrn = String(payload?.id ?? response.headers.get("x-restli-id") ?? "").trim();
-    if (!response.ok || !postUrn) {
-      throw new Error("Unable to publish the post on LinkedIn.");
+    if (!response.ok) {
+      if (status >= 400 && status < 500 && ![408, 409, 425, 429].includes(status)) {
+        throw new PublishRefusal(`LinkedIn refused the post (HTTP ${status}).`);
+      }
+      throw new Error(`LinkedIn did not confirm the post (HTTP ${status}), so it may be out. Check LinkedIn before you publish it again.`);
+    }
+
+    const bodyId = typeof payload?.id === "string" ? payload.id.trim() : "";
+    const postUrn = bodyId || (typeof headerId === "string" ? headerId.trim() : "");
+    if (!postUrn) {
+      throw new Error("LinkedIn accepted the post but named no id, so it is not known whether it is out. Check LinkedIn before you publish it again.");
     }
 
     return {
