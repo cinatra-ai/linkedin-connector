@@ -280,8 +280,8 @@ function buildOrganizationUrn(organizationId: string) {
 }
 
 function isLinkedInAuthorizationApproved(payload: LinkedInOrganizationAuthorizationResponse | null) {
-  if (!payload?.status || typeof payload.status !== "object" || Array.isArray(payload.status)) {
-    return null;
+  if (!payload?.status || typeof payload.status !== "object") {
+    return false;
   }
   return Object.keys(payload.status).some((key) => key === "com.linkedin.organization.Approved");
 }
@@ -549,51 +549,55 @@ export function createLinkedInApiClient(host: LinkedInApiHost) {
     };
   }
 
-  async function listManagedOrganizationDestinations(accessToken: string) {
+  async function listManagedOrganizationDestinations(accessToken: string): Promise<LinkedInDestination[]> {
     try {
       const aclPayload = await fetchLinkedInJson<LinkedInOrganizationAclResponse>(
         "https://api.linkedin.com/v2/organizationAcls?q=roleAssignee",
         accessToken,
       );
-      if (!Array.isArray(aclPayload?.elements)) {
-        return null;
+      if (!aclPayload) {
+        return [];
       }
       const organizationIds = Array.from(
         new Set(
-          aclPayload.elements
+          (aclPayload.elements ?? [])
             .map((entry) =>
               extractOrganizationId(
-                entry?.organization ?? entry?.organizationalTarget ?? entry?.organizationTarget,
+                (entry.organization as string | undefined) ??
+                  (entry.organizationalTarget as string | undefined) ??
+                  (entry.organizationTarget as string | undefined),
               ),
             )
             .filter(Boolean),
         ),
       );
 
-      return await Promise.all(
+      const organizations = await Promise.all(
         organizationIds.map(async (organizationId) => {
           try {
             const organization = await fetchLinkedInJson<LinkedInOrganizationResponse>(
               `https://api.linkedin.com/v2/organizations/${encodeURIComponent(organizationId)}`,
               accessToken,
             );
-            if (!organization || typeof organization !== "object" || Array.isArray(organization)) {
-              return { id: organizationId, type: null };
+            if (!organization) {
+              return null;
             }
             const name = organization.localizedName?.trim() || organization.name?.trim() || `Organization ${organizationId}`;
             return {
               id: organizationId,
               type: "organization" as const,
               name,
-              urn: buildOrganizationUrn(organizationId),
+              urn: `urn:li:organization:${organizationId}`,
             };
           } catch {
-            return { id: organizationId, type: null };
+            return null;
           }
         }),
       );
+
+      return organizations.filter(Boolean) as LinkedInDestination[];
     } catch {
-      return null;
+      return [];
     }
   }
 
@@ -612,40 +616,38 @@ export function createLinkedInApiClient(host: LinkedInApiHost) {
       const payload = await fetchLinkedInJson<LinkedInOrganizationAuthorizationResponse>(url, input.accessToken);
       return isLinkedInAuthorizationApproved(payload);
     } catch {
-      return null;
+      return false;
     }
   }
 
   async function listAuthorizedOrganizationDestinations(input: {
     accessToken: string;
     memberId: string;
-    storedOrganizations: LinkedInDestination[];
   }): Promise<LinkedInDestination[]> {
     const administeredOrganizations = await listManagedOrganizationDestinations(input.accessToken);
-    if (administeredOrganizations === null) {
-      return input.storedOrganizations;
+    if (administeredOrganizations.length === 0) {
+      return [];
     }
 
     const memberUrn = buildMemberUrn(input.memberId);
     const authorizedOrganizations = await Promise.all(
       administeredOrganizations.map(async (organization) => {
-        const stored = input.storedOrganizations.find((entry) => entry.id === organization.id);
-        if (organization.type === null) {
-          return stored;
-        }
+        const organizationUrn = organization.urn ?? buildOrganizationUrn(organization.id);
         const approved = await memberCanCreateOrganicOrganizationPost({
           accessToken: input.accessToken,
           memberUrn,
-          organizationUrn: organization.urn,
+          organizationUrn,
         });
-        if (approved === null) {
-          return stored;
-        }
-        return approved ? organization : undefined;
+        return approved
+          ? {
+              ...organization,
+              urn: organizationUrn,
+            }
+          : null;
       }),
     );
 
-    return authorizedOrganizations.filter((entry): entry is LinkedInDestination => entry !== undefined);
+    return authorizedOrganizations.filter(Boolean) as LinkedInDestination[];
   }
 
   async function getLinkedInAPISettings() {
@@ -835,7 +837,6 @@ export function createLinkedInApiClient(host: LinkedInApiHost) {
       throw new Error("Unable to load the LinkedIn member profile.");
     }
 
-    const storedMember = settings.accounts.find((account) => account.memberId === memberId);
     const destinations: LinkedInDestination[] = [
       {
         id: memberId,
@@ -845,7 +846,6 @@ export function createLinkedInApiClient(host: LinkedInApiHost) {
       ...(await listAuthorizedOrganizationDestinations({
         accessToken: credentials.access_token,
         memberId,
-        storedOrganizations: storedMember?.destinations.filter((entry) => entry.type === "organization") ?? [],
       })),
     ];
 

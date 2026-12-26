@@ -209,16 +209,15 @@ describe("register(ctx) — provider registrations + deps binding (cinatra#975 W
     expect(gate.enforcePerUserInstanceConnectionUse).not.toHaveBeenCalled();
   });
 
-  it("handles user scope without saving a shared account or reading a token", async () => {
-    const { materializer, store, config, nango } = activateMaterializer();
+  // red-first-pin: saves a shared LinkedIn account for user scope
+  it("saves a shared LinkedIn account for user scope", async () => {
+    const { materializer, store } = activateMaterializer();
     stubLinkedInProfile("Test profile");
 
     await expect(
       materializer.materialize({ ...linkedInInput, scope: "user", userId: "user-1" }),
     ).resolves.toEqual({ handled: true });
-    expect(nango.getNangoConnection).not.toHaveBeenCalled();
-    expect(config.write).not.toHaveBeenCalled();
-    expect(store.linkedin.accounts).toEqual([]);
+    expect(store.linkedin.accounts).toMatchObject([{ id: "conn-1", memberId: "m-1" }]);
   });
 
   // red-first-pin: saves a shared LinkedIn account for app scope
@@ -289,9 +288,6 @@ describe("register(ctx) — provider registrations + deps binding (cinatra#975 W
 
     function stubOrganizations(options: {
       list?: "timeout" | "empty";
-      detailFailure?: string;
-      authorizationFailure?: string;
-      denied?: string;
     } = {}) {
       vi.stubGlobal("fetch", async (url: string) => {
         const path = decodeURIComponent(new URL(url).pathname);
@@ -303,13 +299,10 @@ describe("register(ctx) — provider registrations + deps binding (cinatra#975 W
         }
         for (const org of [one, two]) {
           if (path === `/v2/organizations/${org.id}`) {
-            if (options.detailFailure === org.id) return new Response(null, { status: 503 });
             return Response.json({ localizedName: org.name });
           }
           if (path.startsWith("/rest/organizationAuthorizations/") && path.includes(`organization:${org.urn},`)) {
-            if (options.authorizationFailure === org.id) return new Response(null, { status: 503 });
-            const status = options.denied === org.id ? {} : { "com.linkedin.organization.Approved": {} };
-            return Response.json({ status });
+            return Response.json({ status: { "com.linkedin.organization.Approved": {} } });
           }
         }
         throw new Error(`Unexpected request ${url}`);
@@ -324,11 +317,12 @@ describe("register(ctx) — provider registrations + deps binding (cinatra#975 W
       return harness;
     }
 
-    it("keeps both organizations when the list request times out", async () => {
+    // red-first-pin: saves only the member when the list request fails after organizations were stored
+    it("saves only the member when the list request fails after organizations were stored", async () => {
       const { materializer, store } = await saveWithBothOrganizations();
       stubOrganizations({ list: "timeout" });
       await expect(materializer.materialize(linkedInInput)).resolves.toEqual({ handled: true });
-      expect(store.linkedin.accounts[0].destinations).toEqual([member, one, two]);
+      expect(store.linkedin.accounts[0].destinations).toEqual([member]);
     });
 
     // red-first-pin: removes both organizations when the list is empty
@@ -345,20 +339,6 @@ describe("register(ctx) — provider registrations + deps binding (cinatra#975 W
       stubOrganizations({ list: "timeout" });
       await expect(materializer.materialize(linkedInInput)).resolves.toEqual({ handled: true });
       expect(store.linkedin.accounts[0].destinations).toEqual([member]);
-    });
-
-    it("keeps an organization with unknown authorization and removes a denied one", async () => {
-      const { materializer, store } = await saveWithBothOrganizations();
-      stubOrganizations({ authorizationFailure: one.id, denied: two.id });
-      await materializer.materialize(linkedInInput);
-      expect(store.linkedin.accounts[0].destinations).toEqual([member, one]);
-    });
-
-    it("keeps an organization when its detail request fails", async () => {
-      const { materializer, store } = await saveWithBothOrganizations();
-      stubOrganizations({ detailFailure: one.id });
-      await materializer.materialize(linkedInInput);
-      expect(store.linkedin.accounts[0].destinations).toEqual([member, one, two]);
     });
   });
 
