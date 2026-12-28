@@ -177,6 +177,7 @@ describe("register(ctx) — provider registrations + deps binding (cinatra#975 W
           // Additive members for the core-eviction flip.
           saveAccountFromNangoConnection: expect.any(Function),
           getLoggingSettings: expect.any(Function),
+          saveLoggingSettings: expect.any(Function),
         }),
       }),
     );
@@ -535,6 +536,23 @@ describe("register(ctx) — provider registrations + deps binding (cinatra#975 W
       source: "linkedin-api",
     });
     expect(gate.enforceInstanceConnectionUse).not.toHaveBeenCalled();
+  });
+
+  it("the published logging setting reads back what was saved and keeps the accounts", async () => {
+    const account = { id: "conn-1", providerConfigKey: "cinatra-linkedin", connectionId: "conn-1", memberId: "m-1", name: "Ada Lovelace", updatedAt: "2026-01-01T00:00:00.000Z" };
+    const store: Record<string, unknown> = { linkedin: { accounts: [account] } };
+    const { registerProvider } = activateWithServices({ "@cinatra-ai/host:connector-config": buildConfig(store) });
+    const registration = registerProvider.mock.calls.find((call) => call[0] === "@cinatra-ai/host:linkedin-connection");
+    const impl = registration?.[1].impl as {
+      getLoggingSettings: () => { enabled: boolean };
+      saveLoggingSettings: (enabled: boolean) => Promise<void>;
+    };
+
+    for (const enabled of [true, false, true]) {
+      await impl.saveLoggingSettings(enabled);
+      expect(impl.getLoggingSettings().enabled).toBe(enabled);
+    }
+    expect((store.linkedin as { accounts: unknown[] }).accounts).toEqual([expect.objectContaining({ id: "conn-1", memberId: "m-1" })]);
   });
 
   it("the additive saveAccountFromNangoConnection member materializes the account row WITHOUT gating (the save route owns authorization) and returns void", async () => {
