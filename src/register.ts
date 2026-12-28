@@ -34,6 +34,7 @@
 //     second save updates the same account row without creating a duplicate.
 //   - `getLoggingSettings` — the telemetry-page read (`enabled` + the
 //     host-owned #981 capture directory).
+//   - `saveLoggingSettings` — the save of that setting from the same page.
 //
 // Registration-only (no I/O) — safe under required-extension-activation's
 // prod-boot arming, and probe-safe (constructing the client and its published
@@ -171,6 +172,7 @@ function buildPublishedLinkedInConnectionService(client: LinkedInApiClient) {
     // ADDITIVE — the telemetry-page logging read (enabled flag + the
     // host-owned #981 capture directory as a read-only display value).
     getLoggingSettings: () => client.getLoggingSettings(),
+    saveLoggingSettings: (enabled: boolean) => client.saveLoggingSettings(enabled),
   };
 }
 
