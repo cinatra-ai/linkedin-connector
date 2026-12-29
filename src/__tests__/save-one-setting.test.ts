@@ -33,12 +33,15 @@ const config = {
   },
   update: (_key: string, change: (now: Settings) => Settings) => {
     // The host may run a change again when the row changed meanwhile.
-    change(structuredClone(read));
+    const first = change(structuredClone(read));
+    const asAnswered = structuredClone(first);
     stored = JSON.parse(JSON.stringify(change(structuredClone(stored)))) as Settings;
+    expect(first).toEqual(asAnswered);
   },
 };
 
 const deleteNangoConnection = vi.fn(async () => meanwhile?.());
+const removeNangoConnectionRecord = vi.fn(async () => undefined);
 const getNangoConnection = vi.fn(async () => ({ credentials: { type: "OAUTH2", access_token: "made-up-token" } }));
 const askLinkedIn = vi.fn(async (url: string) => {
   meanwhile?.();
@@ -51,7 +54,7 @@ function client(settings: LinkedInConnectorConfigSurface = config) {
     providerConfigKeys: { linkedin: "cinatra-linkedin" },
     getNangoConnection,
     deleteNangoConnection,
-    removeNangoConnectionRecord: async () => undefined,
+    removeNangoConnectionRecord,
   };
   return createLinkedInApiClient({
     config: () => settings,
@@ -69,6 +72,7 @@ beforeEach(() => {
   meanwhile = undefined;
   pagesAnswer = true;
   deleteNangoConnection.mockClear();
+  removeNangoConnectionRecord.mockClear();
   getNangoConnection.mockClear();
   askLinkedIn.mockClear();
   read = { clientId: "made-up-id", loggingEnabled: true, accounts: [account("conn-1", "m-1")] };
@@ -111,6 +115,23 @@ describe("saving one LinkedIn setting or account", () => {
     expect((stored.accounts as unknown[])[0]).toMatchObject({ memberId: "m-new", createdAt: saved.createdAt });
   });
 
+  it("connecting a member again takes the first date of that member, not of another member with the same connection", async () => {
+    stored = {
+      ...stored,
+      accounts: [account("conn-new", "m-1", "2024-01-01T00:00:00.000Z"), account("conn-old", "m-new", "2025-06-01T00:00:00.000Z")],
+    };
+    const saved = await client().saveAccountFromNangoConnection(CONNECT);
+    expect(saved.createdAt).toBe("2025-06-01T00:00:00.000Z");
+    expect(stored.accounts).toEqual([JSON.parse(JSON.stringify(saved))]);
+  });
+
+  it("connecting another member with a stored connection takes the place of that account, and not its date", async () => {
+    stored = { ...stored, accounts: [account("conn-new", "m-1", "2024-01-01T00:00:00.000Z")] };
+    const saved = await client().saveAccountFromNangoConnection(CONNECT);
+    expect(saved.createdAt).toBe(saved.updatedAt);
+    expect(stored.accounts).toEqual([JSON.parse(JSON.stringify(saved))]);
+  });
+
   it("connecting a member keeps an account of the same member that is not complete, and does not take its date", async () => {
     const half = { id: "conn-half", memberId: "m-new", name: " ", createdAt: "2025-06-01T00:00:00.000Z" };
     stored = { ...stored, accounts: [half, account("conn-1", "m-1")] };
@@ -144,6 +165,15 @@ describe("saving one LinkedIn setting or account", () => {
     };
     await client().deleteAccount("conn-1");
     expect(stored.accounts).toEqual([account("conn-2", "m-2"), UNFINISHED]);
+    expect(deleteNangoConnection.mock.calls).toEqual([["cinatra-linkedin", "conn-1"]]);
+    expect(removeNangoConnectionRecord.mock.calls).toEqual([["linkedin", "conn-1"]]);
+  });
+
+  it("removing an account works beside entries that cannot be read, and keeps them", async () => {
+    const others = [{ ...account("conn-2", "m-2"), destinations: [null] }, null];
+    stored = { ...stored, accounts: [...others, account("conn-1", "m-1")] };
+    await client().deleteAccount("conn-1");
+    expect(stored.accounts).toEqual(others);
   });
 
   it("a host that cannot change one setting gets an error before anything is changed", async () => {
@@ -155,6 +185,7 @@ describe("saving one LinkedIn setting or account", () => {
     expect(getNangoConnection).not.toHaveBeenCalled();
     expect(askLinkedIn).not.toHaveBeenCalled();
     expect(deleteNangoConnection).not.toHaveBeenCalled();
+    expect(removeNangoConnectionRecord).not.toHaveBeenCalled();
     expect(stored).toBe(before);
   });
 });

@@ -881,32 +881,36 @@ export function createLinkedInApiClient(host: LinkedInApiHost) {
       updatedAt,
     };
 
+    let saved = accountRecord;
     changeSettings((accounts, stored) => {
       const parsed = accounts.map(parseAccount);
       const isThisAccount = (account: LinkedInAccountConnection) =>
         account.id === input.connectionId || (isComplete(account) && account.memberId === memberId);
-      const complete = parsed.filter(isComplete);
-      const storedMember = complete.find((account) => account.memberId === memberId);
-      accountRecord.destinations = [
-        { id: memberId, type: "member", name: memberName },
-        ...organizationsWith(storedMember?.destinations.filter((entry) => entry.type === "organization") ?? []),
-      ];
-      accountRecord.createdAt = complete.find(isThisAccount)?.createdAt ?? updatedAt;
+      const storedMember = parsed.find((account) => isComplete(account) && account.memberId === memberId);
+      saved = {
+        ...accountRecord,
+        destinations: [
+          { id: memberId, type: "member", name: memberName },
+          ...organizationsWith(storedMember?.destinations.filter((entry) => entry.type === "organization") ?? []),
+        ],
+        createdAt: storedMember?.createdAt ?? updatedAt,
+      };
       return {
         // A flag that is no boolean does not stay on the row.
         organizationPosting: stored.organizationPosting === true,
-        accounts: [accountRecord, ...accounts.filter((_, index) => !isThisAccount(parsed[index]))],
+        accounts: [saved, ...accounts.filter((_, index) => !isThisAccount(parsed[index]))],
       };
     });
 
-    return accountRecord;
+    return saved;
   }
 
   async function deleteLinkedInAccount(accountId: string) {
     const changeSettings = settingsChanger();
     await host.nango().deleteNangoConnection(linkedinProviderConfigKey(), accountId);
     await host.nango().removeNangoConnectionRecord(LINKEDIN_CONNECTOR_KEY, accountId);
-    changeSettings((accounts) => ({ accounts: accounts.filter((account) => parseAccount(account).id !== accountId) }));
+    // The connection is gone by now, so the entry goes too, whatever the other entries hold.
+    changeSettings((accounts) => ({ accounts: accounts.filter((account) => String(account?.id ?? "") !== accountId) }));
   }
 
   async function publishLinkedInPost(input: {
