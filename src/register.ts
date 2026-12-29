@@ -34,7 +34,6 @@
 //     second save updates the same account row without creating a duplicate.
 //   - `getLoggingSettings` — the telemetry-page read (`enabled` + the
 //     host-owned #981 capture directory).
-//   - `saveLoggingSettings` — the save of that setting from the same page.
 //
 // Registration-only (no I/O) — safe under required-extension-activation's
 // prod-boot arming, and probe-safe (constructing the client and its published
@@ -172,7 +171,6 @@ function buildPublishedLinkedInConnectionService(client: LinkedInApiClient) {
     // ADDITIVE — the telemetry-page logging read (enabled flag + the
     // host-owned #981 capture directory as a read-only display value).
     getLoggingSettings: () => client.getLoggingSettings(),
-    saveLoggingSettings: (enabled: boolean) => client.saveLoggingSettings(enabled),
   };
 }
 
@@ -211,6 +209,18 @@ export function register(ctx: ExtensionHostContext): void {
   ctx.capabilities.registerProvider("@cinatra-ai/host:linkedin-connection", {
     packageName: PACKAGE_NAME,
     impl: service,
+  });
+
+  // The host's Telemetry page reads and saves the API logging setting of a
+  // connector through this capability, by its id. It carries nothing else, so
+  // this connector is no model provider.
+  ctx.capabilities.registerProvider("llm-provider-surface", {
+    packageName: PACKAGE_NAME,
+    impl: {
+      providerId: "linkedin",
+      getLoggingSettings: () => client.getLoggingSettings(),
+      saveLoggingSettings: (enabled: boolean) => client.saveLoggingSettings(enabled),
+    },
   });
 
   const materializer: NangoConnectionMaterializer = {

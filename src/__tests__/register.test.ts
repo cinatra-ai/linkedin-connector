@@ -177,7 +177,6 @@ describe("register(ctx) — provider registrations + deps binding (cinatra#975 W
           // Additive members for the core-eviction flip.
           saveAccountFromNangoConnection: expect.any(Function),
           getLoggingSettings: expect.any(Function),
-          saveLoggingSettings: expect.any(Function),
         }),
       }),
     );
@@ -189,6 +188,7 @@ describe("register(ctx) — provider registrations + deps binding (cinatra#975 W
     expect(registerProvider.mock.calls.map(([capability]) => capability)).toEqual([
       "social-post",
       "@cinatra-ai/host:linkedin-connection",
+      "llm-provider-surface",
       "nango-connection-materializer",
     ]);
   });
@@ -538,21 +538,37 @@ describe("register(ctx) — provider registrations + deps binding (cinatra#975 W
     expect(gate.enforceInstanceConnectionUse).not.toHaveBeenCalled();
   });
 
-  it("the published logging setting reads back what was saved and keeps the accounts", async () => {
-    const account = { id: "conn-1", providerConfigKey: "cinatra-linkedin", connectionId: "conn-1", memberId: "m-1", name: "Ada Lovelace", updatedAt: "2026-01-01T00:00:00.000Z" };
-    const store: Record<string, unknown> = { linkedin: { accounts: [account] } };
-    const { registerProvider } = activateWithServices({ "@cinatra-ai/host:connector-config": buildConfig(store) });
-    const registration = registerProvider.mock.calls.find((call) => call[0] === "@cinatra-ai/host:linkedin-connection");
-    const impl = registration?.[1].impl as {
-      getLoggingSettings: () => { enabled: boolean };
-      saveLoggingSettings: (enabled: boolean) => Promise<void>;
-    };
+  it("offers only its logging setting to the Telemetry page: a save is read back, decides what is logged and keeps the accounts", async () => {
+    const store: Record<string, unknown> = { linkedin: { accounts: [STORED_ACCOUNT] } };
+    vi.stubGlobal("fetch", vi.fn(async () => ({
+      ok: true,
+      status: 201,
+      headers: { get: (name: string) => (name === "x-restli-id" ? "urn:li:share:9" : null) },
+      text: async () => "",
+      json: async () => null,
+    })));
+    const { registerProvider, captured } = activateWithServices({
+      "@cinatra-ai/host:connector-config": buildConfig(store),
+      "nango-system": buildNango(),
+      "@cinatra-ai/host:instance-connection-gate": buildGate(),
+    });
+    const provider = registerProvider.mock.calls.find(([capability]) => capability === "llm-provider-surface")?.[1];
+    // Nothing of a model provider: no models, no connection, no key.
+    expect(provider).toEqual({
+      packageName: "@cinatra-ai/linkedin-connector",
+      impl: { providerId: "linkedin", getLoggingSettings: expect.any(Function), saveLoggingSettings: expect.any(Function) },
+    });
 
-    for (const enabled of [true, false, true]) {
-      await impl.saveLoggingSettings(enabled);
-      expect(impl.getLoggingSettings().enabled).toBe(enabled);
+    // On while nothing is stored.
+    expect(provider.impl.getLoggingSettings().enabled).toBe(true);
+    for (const enabled of [false, true]) {
+      await provider.impl.saveLoggingSettings(enabled);
+      expect(provider.impl.getLoggingSettings().enabled).toBe(enabled);
+      captured.length = 0;
+      await getLinkedInDeps().publishPost({ linkedinAccountId: "acc-1", destinationType: "member", destinationId: "d-1", content: "hello" });
+      expect(captured.map((entry) => entry.kind)).toEqual(enabled ? ["request", "response"] : []);
     }
-    expect((store.linkedin as { accounts: unknown[] }).accounts).toEqual([expect.objectContaining({ id: "conn-1", memberId: "m-1" })]);
+    expect((store.linkedin as { accounts: unknown[] }).accounts).toEqual([expect.objectContaining({ id: "acc-1", memberId: "m-1" })]);
   });
 
   it("the additive saveAccountFromNangoConnection member materializes the account row WITHOUT gating (the save route owns authorization) and returns void", async () => {
