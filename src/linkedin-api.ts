@@ -382,6 +382,11 @@ export function createLinkedInApiClient(host: LinkedInApiHost) {
     };
   }
 
+  /** An account that is not complete is not listed. */
+  function isComplete(account: LinkedInAccountConnection) {
+    return Boolean(account.id && account.memberId && account.name);
+  }
+
   function parseSettings(stored: Partial<LinkedInAPISettings>): LinkedInAPISettings {
     return {
       ...readAdminOwnedSettings(stored),
@@ -389,7 +394,7 @@ export function createLinkedInApiClient(host: LinkedInApiHost) {
       accounts: Array.isArray(stored.accounts)
         ? stored.accounts
             .map(parseAccount)
-            .filter((account) => account.id && account.memberId && account.name)
+            .filter(isComplete)
         : [],
       loggingEnabled: stored.loggingEnabled ?? true,
     };
@@ -879,13 +884,14 @@ export function createLinkedInApiClient(host: LinkedInApiHost) {
     changeSettings((accounts, stored) => {
       const parsed = accounts.map(parseAccount);
       const isThisAccount = (account: LinkedInAccountConnection) =>
-        account.id === input.connectionId || account.memberId === memberId;
-      const storedMember = parsed.find((account) => account.memberId === memberId);
+        account.id === input.connectionId || (isComplete(account) && account.memberId === memberId);
+      const complete = parsed.filter(isComplete);
+      const storedMember = complete.find((account) => account.memberId === memberId);
       accountRecord.destinations = [
         { id: memberId, type: "member", name: memberName },
         ...organizationsWith(storedMember?.destinations.filter((entry) => entry.type === "organization") ?? []),
       ];
-      accountRecord.createdAt = parsed.find(isThisAccount)?.createdAt ?? updatedAt;
+      accountRecord.createdAt = complete.find(isThisAccount)?.createdAt ?? updatedAt;
       return {
         // A flag that is no boolean does not stay on the row.
         organizationPosting: stored.organizationPosting === true,

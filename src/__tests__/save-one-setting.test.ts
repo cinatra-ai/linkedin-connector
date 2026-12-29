@@ -8,12 +8,12 @@ import { createLinkedInApiClient, type LinkedInConnectorConfigSurface, type Link
 
 type Settings = Record<string, unknown>;
 
-const account = (id: string, memberId: string) => ({
+const account = (id: string, memberId: string, createdAt = "2026-01-01T00:00:00.000Z") => ({
   id,
   memberId,
   name: `Member ${memberId}`,
   destinations: [{ id: memberId, type: "member", name: `Member ${memberId}` }],
-  createdAt: "2026-01-01T00:00:00.000Z",
+  createdAt,
   updatedAt: "2026-01-02T00:00:00.000Z",
 });
 
@@ -39,11 +39,17 @@ const config = {
 };
 
 const deleteNangoConnection = vi.fn(async () => meanwhile?.());
+const getNangoConnection = vi.fn(async () => ({ credentials: { type: "OAUTH2", access_token: "made-up-token" } }));
+const askLinkedIn = vi.fn(async (url: string) => {
+  meanwhile?.();
+  const body = url.endsWith("/userinfo") ? { sub: "m-new", name: "Member m-new" } : { elements: [] };
+  return { ok: pagesAnswer || url.endsWith("/userinfo"), status: 200, json: async () => body };
+});
 
 function client(settings: LinkedInConnectorConfigSurface = config) {
   const nango = {
     providerConfigKeys: { linkedin: "cinatra-linkedin" },
-    getNangoConnection: async () => ({ credentials: { type: "OAUTH2", access_token: "made-up-token" } }),
+    getNangoConnection,
     deleteNangoConnection,
     removeNangoConnectionRecord: async () => undefined,
   };
@@ -63,13 +69,11 @@ beforeEach(() => {
   meanwhile = undefined;
   pagesAnswer = true;
   deleteNangoConnection.mockClear();
+  getNangoConnection.mockClear();
+  askLinkedIn.mockClear();
   read = { clientId: "made-up-id", loggingEnabled: true, accounts: [account("conn-1", "m-1")] };
   stored = structuredClone(read);
-  vi.stubGlobal("fetch", async (url: string) => {
-    meanwhile?.();
-    const body = url.endsWith("/userinfo") ? { sub: "m-new", name: "Member m-new" } : { elements: [] };
-    return { ok: pagesAnswer || url.endsWith("/userinfo"), status: 200, json: async () => body };
-  });
+  vi.stubGlobal("fetch", askLinkedIn);
 });
 afterEach(() => vi.unstubAllGlobals());
 
@@ -100,11 +104,26 @@ describe("saving one LinkedIn setting or account", () => {
   });
 
   it("connecting a member again takes the place and the first date of the account stored at that moment", async () => {
-    stored = { ...stored, accounts: [account("conn-1", "m-1"), account("conn-old", "m-new")] };
+    stored = { ...stored, accounts: [account("conn-1", "m-1"), account("conn-old", "m-new", "2025-06-01T00:00:00.000Z")] };
     const saved = await client().saveAccountFromNangoConnection(CONNECT);
     expect(accountIds()).toEqual(["conn-new", "conn-1"]);
-    expect(saved.createdAt).toBe("2026-01-01T00:00:00.000Z");
+    expect(saved.createdAt).toBe("2025-06-01T00:00:00.000Z");
     expect((stored.accounts as unknown[])[0]).toMatchObject({ memberId: "m-new", createdAt: saved.createdAt });
+  });
+
+  it("connecting a member keeps an account of the same member that is not complete, and does not take its date", async () => {
+    const half = { id: "conn-half", memberId: "m-new", name: " ", createdAt: "2025-06-01T00:00:00.000Z" };
+    stored = { ...stored, accounts: [half, account("conn-1", "m-1")] };
+    const saved = await client().saveAccountFromNangoConnection(CONNECT);
+    expect((stored.accounts as unknown[]).slice(1)).toEqual([half, account("conn-1", "m-1")]);
+    expect(saved.createdAt).toBe(saved.updatedAt);
+  });
+
+  it("connecting again takes the place of an account that is not complete and has the same connection", async () => {
+    stored = { ...stored, accounts: [{ id: "conn-new", name: " " }, account("conn-1", "m-1")] };
+    await client().saveAccountFromNangoConnection(CONNECT);
+    expect(accountIds()).toEqual(["conn-new", "conn-1"]);
+    expect((stored.accounts as unknown[])[0]).toMatchObject({ memberId: "m-new" });
   });
 
   it("connecting a member again without an answer about company pages keeps the pages stored at that moment", async () => {
@@ -133,6 +152,8 @@ describe("saving one LinkedIn setting or account", () => {
     await expect(older.saveLoggingSettings(false)).rejects.toThrow("not saved");
     await expect(older.saveAccountFromNangoConnection(CONNECT)).rejects.toThrow("not saved");
     await expect(older.deleteAccount("conn-1")).rejects.toThrow("not saved");
+    expect(getNangoConnection).not.toHaveBeenCalled();
+    expect(askLinkedIn).not.toHaveBeenCalled();
     expect(deleteNangoConnection).not.toHaveBeenCalled();
     expect(stored).toBe(before);
   });
