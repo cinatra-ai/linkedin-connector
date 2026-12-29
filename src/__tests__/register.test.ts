@@ -568,7 +568,7 @@ describe("register(ctx) — provider registrations + deps binding (cinatra#975 W
       await getLinkedInDeps().publishPost({ linkedinAccountId: "acc-1", destinationType: "member", destinationId: "d-1", content: "hello" });
       expect(captured.map((entry) => entry.kind)).toEqual(enabled ? ["request", "response"] : []);
     }
-    expect((store.linkedin as { accounts: unknown[] }).accounts).toEqual([expect.objectContaining({ id: "acc-1" })]);
+    expect((store.linkedin as { accounts: unknown[] }).accounts).toEqual([expect.objectContaining({ id: "acc-1", memberId: "m-1" })]);
   });
 
   it("the additive saveAccountFromNangoConnection member materializes the account row WITHOUT gating (the save route owns authorization) and returns void", async () => {
