@@ -15,14 +15,14 @@ describe("LinkedIn secret settings fields", () => {
   });
 
   it("writes clientSecret at the top level of the linkedin row when saving logging settings", async () => {
-    const store: Record<string, unknown> = {
+    const store: Record<string, Record<string, unknown>> = {
       linkedin: { clientId: "dummy-id", clientSecret: "dummy-secret", accounts: [] },
     };
     const config = {
-      read: <T,>(key: string, fallback: T): T => (store[key] as T) ?? fallback,
-      write: vi.fn((key: string, value: unknown) => {
-        store[key] = value;
-      }),
+      read: <T,>(key: string, fallback: T): T => (store[key] as T | undefined) ?? fallback,
+      update: (key: string, change: (stored: Record<string, unknown>) => Record<string, unknown>) => {
+        store[key] = change({ ...store[key] });
+      },
     };
     const client = createLinkedInApiClient({
       config: () => config,
@@ -34,9 +34,6 @@ describe("LinkedIn secret settings fields", () => {
 
     await client.saveLoggingSettings(false);
 
-    expect(config.write).toHaveBeenCalledWith(
-      "linkedin",
-      expect.objectContaining({ clientSecret: "dummy-secret", loggingEnabled: false }),
-    );
+    expect(store.linkedin).toMatchObject({ clientSecret: "dummy-secret", loggingEnabled: false });
   });
 });

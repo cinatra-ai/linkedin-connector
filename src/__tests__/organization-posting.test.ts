@@ -107,8 +107,8 @@ function activate(
   const impls: Record<string, unknown> = {
     "@cinatra-ai/host:connector-config": {
       read: <T,>(key: string, fallback: T): T => (store[key] as T) ?? fallback,
-      write: (key: string, value: unknown) => {
-        store[key] = value as Row;
+      update: (key: string, change: (stored: Row) => Row) => {
+        store[key] = change({ ...store[key] });
       },
     },
     "nango-system": nango,
