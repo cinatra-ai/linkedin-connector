@@ -106,6 +106,8 @@ export type LinkedInNangoSurface = {
   providerConfigKeys: Readonly<Record<string, string>>;
 };
 
+type SavedLinkedInConnection = ReturnType<LinkedInNangoSurface["listSavedNangoConnections"]>[number];
+
 /** The per-instance connection use-gate seam
  * (`@cinatra-ai/host:instance-connection-gate`, cinatra#1077 — #975 Wave 3
  * prerequisite). Gate decision/audit/actor construction stay HOST-SIDE; a
@@ -126,6 +128,14 @@ export type LinkedInConnectionGateSurface = {
     source: string;
     runId?: string;
   }): Promise<{ gated: boolean }>;
+  /** May the current call use this connection? The host knows the person, the
+   * organization and the run; it returns when the call may, and throws in every
+   * other case. A host without the member has no answer, so nothing is used. */
+  enforceConnectionUseForCall?(input: {
+    connectorKey: string;
+    connectionId: string;
+    source: string;
+  }): Promise<void>;
 };
 
 /** The lazily-resolving host bindings ./register.ts constructs from `ctx`.
@@ -526,6 +536,31 @@ export function createLinkedInApiClient(host: LinkedInApiHost) {
       source: "linkedin-api",
     });
 
+    return readSavedConnectionToken(savedConnection);
+  }
+
+  /** A connection that is not the person's own, such as one its owner shared.
+   * Its credential is read only after the host has allowed this call to use it.
+   * The host is asked before the connection is looked up: a refused caller gets
+   * the same text whether or not the id exists. */
+  async function readLinkedInConnectionOfTheCall(connectionId: string) {
+    const gate = host.gate();
+    if (typeof gate.enforceConnectionUseForCall !== "function") {
+      return null;
+    }
+    await gate.enforceConnectionUseForCall({
+      connectorKey: LINKEDIN_CONNECTOR_KEY,
+      connectionId,
+      source: "linkedin-api",
+    });
+    const savedConnection = host
+      .nango()
+      .listSavedNangoConnections(LINKEDIN_CONNECTOR_KEY)
+      .find((entry) => entry.connectionId === connectionId);
+    return savedConnection ? readSavedConnectionToken(savedConnection) : null;
+  }
+
+  async function readSavedConnectionToken(savedConnection: SavedLinkedInConnection) {
     const connection = await host.nango().getNangoConnection(savedConnection.providerConfigKey, savedConnection.connectionId, {
       forceRefresh: true,
       refreshToken: true,
@@ -909,11 +944,11 @@ export function createLinkedInApiClient(host: LinkedInApiHost) {
       if (account) {
         accessToken = await resolveLinkedInAccessToken(account);
         memberId = account.memberId;
-      } else if (input.userId) {
-        const userConnection = await readLinkedInUserConnection({
-          connectionId: post.linkedinAccountId,
-          userId: input.userId,
-        });
+      } else {
+        const connectionId = post.linkedinAccountId;
+        const userConnection =
+          (input.userId ? await readLinkedInUserConnection({ connectionId, userId: input.userId }) : null) ??
+          (await readLinkedInConnectionOfTheCall(connectionId));
         if (!userConnection) {
           throw new Error("LinkedIn account not found.");
         }
@@ -923,8 +958,6 @@ export function createLinkedInApiClient(host: LinkedInApiHost) {
         if (!memberId) {
           throw new Error("Unable to load the LinkedIn member profile.");
         }
-      } else {
-        throw new Error("LinkedIn account not found.");
       }
 
       const author =

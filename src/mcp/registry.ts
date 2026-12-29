@@ -8,8 +8,8 @@ import { createLinkedInPrimitiveHandlers, destinationsSchema, publishPostSchema 
 // actor on `registerTool`'s handler args, so the host provides a resolver that
 // reads the request/run context; the registry stamps the resolved identity
 // onto the actor the handler sees. When no resolver is wired the userId is
-// absent → a shared app-scope account (the existing behavior), never a
-// model-supplied id. This keeps the connector off `@cinatra-ai/mcp-server`
+// absent → an app-scope account, or one the host allows the call to use, never
+// a model-supplied id. This keeps the connector off `@cinatra-ai/mcp-server`
 // while still binding identity server-side.
 export type ConnectorActorResolver = () => Promise<{ userId?: string; orgId?: string }>;
 

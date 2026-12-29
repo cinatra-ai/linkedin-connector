@@ -19,15 +19,15 @@ export const destinationsSchema = z.object({
 // server-side; see ./registry). It is NEVER taken from tool input, so an agent
 // cannot name another user's id to publish from that user's connected account.
 // `linkedinUserId` is intentionally absent from this input schema; `accountId`
-// selects the target account WITHIN the trusted user's scope (or a shared
-// app-scope account) and is not an identity.
+// selects the target account: an app-scope account, one of the trusted user, or
+// one the host allows the call to use. It is not an identity.
 const { linkedinAccountId, ...postFields } = publishInputSchema.shape;
 export const publishPostSchema = z.object({ accountId: linkedinAccountId, ...postFields });
 
 /**
  * Read the trusted user id from the host-built request actor. The actor is
  * server-controlled (never derived from tool input); a non-string / blank
- * value resolves to `undefined`, which routes to a shared app-scope account.
+ * value resolves to `undefined`: no own account is looked up then.
  */
 function trustedUserIdFromActor(actor: unknown): string | undefined {
   if (actor && typeof actor === "object" && "userId" in actor) {

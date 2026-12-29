@@ -538,6 +538,116 @@ describe("register(ctx) — provider registrations + deps binding (cinatra#975 W
     expect(gate.enforceInstanceConnectionUse).not.toHaveBeenCalled();
   });
 
+  describe("publishPost with a personal account of somebody else", () => {
+    const SHARED = {
+      connectorKey: "linkedin", connectionId: "shared-1", providerConfigKey: "cinatra-linkedin",
+      connectedAt: "2026-01-01T00:00:00Z", scope: "user" as const, userId: "u-owner",
+    };
+    const answer = (status: number, body: unknown, id: string | null = null) => ({
+      ok: true, status, headers: { get: (name: string) => (name === "x-restli-id" ? id : null) },
+      json: async () => body, text: async () => "",
+    });
+
+    /** Publishes as `u-1`; `use` is the answer of the host about the connection. */
+    function publish(
+      use?: () => Promise<void>,
+      records = [SHARED],
+      over: { userId?: string; destinationType?: "member" | "organization"; destinationId?: string; accounts?: unknown[] } = {},
+    ) {
+      const { accounts = [], ...input } = over;
+      const enforceConnectionUseForCall = vi.fn(use ?? (async () => undefined));
+      const gate = { ...buildGate(), ...(use ? { enforceConnectionUseForCall } : {}) };
+      const nango = buildNango({
+        listSavedNangoConnections: vi.fn((_key: string, options?: { scope?: string; userId?: string }) =>
+          records.filter((entry) => !options?.userId || entry.userId === options.userId)),
+      });
+      const fetchMock = vi.fn(async (_url: unknown, init?: { method?: string; body?: string }) =>
+        init?.method === "POST"
+          ? answer(201, null, "urn:li:share:78")
+          : answer(200, { sub: "m-owner", name: "Grace" }));
+      const author = () =>
+        JSON.parse(fetchMock.mock.calls.find(([, init]) => init?.method === "POST")?.[1]?.body ?? "{}").author;
+      vi.stubGlobal("fetch", fetchMock);
+      activateWithServices({
+        "@cinatra-ai/host:connector-config": buildConfig({ linkedin: { accounts } }),
+        "nango-system": nango,
+        "@cinatra-ai/host:instance-connection-gate": gate,
+      });
+      const result = getLinkedInDeps().publishPost({
+        linkedinAccountId: "shared-1", destinationType: "member", destinationId: "shared-1", content: "hi", userId: "u-1", ...input,
+      });
+      return { result, gate, nango, fetchMock, author, enforceConnectionUseForCall };
+    }
+
+    it("publishes as its member when the host allows the call to use it", async () => {
+      const { result, gate, nango, author, enforceConnectionUseForCall } = publish(async () => undefined);
+      await expect(result).resolves.toMatchObject({ postUrn: "urn:li:share:78" });
+      // The host knows the person: the connector names the connection only.
+      expect(enforceConnectionUseForCall).toHaveBeenCalledExactlyOnceWith({
+        connectorKey: "linkedin", connectionId: "shared-1", source: "linkedin-api",
+      });
+      expect(enforceConnectionUseForCall.mock.invocationCallOrder[0])
+        .toBeLessThan(nango.getNangoConnection.mock.invocationCallOrder[0]);
+      expect(nango.getNangoConnection).toHaveBeenCalledExactlyOnceWith("cinatra-linkedin", "shared-1", {
+        forceRefresh: true, refreshToken: true,
+      });
+      expect(author()).toBe("urn:li:person:m-owner");
+      expect(gate.enforceInstanceConnectionUse).not.toHaveBeenCalled();
+      expect(gate.enforcePerUserInstanceConnectionUse).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ["the host refuses it", async () => { throw new Error("not open to this call"); }, [SHARED], "not open to this call"],
+      ["no saved connection has the id", async () => undefined, [], "LinkedIn account not found."],
+      ["the host cannot answer yet", undefined, [SHARED], "LinkedIn account not found."],
+    ])("reads no credential and posts nothing when %s", async (_case, use, records, message) => {
+      const { result, nango, fetchMock } = publish(use, records);
+      await expect(result).rejects.toMatchObject({ name: "PublishRefusal", message });
+      expect(nango.getNangoConnection).not.toHaveBeenCalled();
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
+
+    it("asks the host also when the call names no person", async () => {
+      const allowed = publish(async () => undefined, [SHARED], { userId: undefined });
+      await expect(allowed.result).resolves.toMatchObject({ postUrn: "urn:li:share:78" });
+      expect(allowed.enforceConnectionUseForCall).toHaveBeenCalledOnce();
+
+      const refused = publish(async () => { throw new Error("not open to this call"); }, [SHARED], { userId: undefined });
+      await expect(refused.result).rejects.toThrow("not open to this call");
+      expect(refused.nango.getNangoConnection).not.toHaveBeenCalled();
+      expect(refused.fetchMock).not.toHaveBeenCalled();
+    });
+
+    it("posts for an organization page when the post names one", async () => {
+      const { result, author } = publish(async () => undefined, [SHARED], { destinationType: "organization", destinationId: "123" });
+      await expect(result).resolves.toMatchObject({ postUrn: "urn:li:share:78" });
+      expect(author()).toBe("urn:li:organization:123");
+    });
+
+    it("does not ask for a workspace account or the own one, also when the use of the own one is refused", async () => {
+      const workspace = publish(async () => undefined, [], { accounts: [{ ...STORED_ACCOUNT, id: "shared-1" }] });
+      await workspace.result;
+      expect(workspace.gate.enforceInstanceConnectionUse).toHaveBeenCalledOnce();
+      expect(workspace.enforceConnectionUseForCall).not.toHaveBeenCalled();
+
+      const own = publish(async () => undefined, [{ ...SHARED, userId: "u-1" }]);
+      await own.result;
+      expect(own.gate.enforcePerUserInstanceConnectionUse).toHaveBeenCalledOnce();
+      expect(own.enforceConnectionUseForCall).not.toHaveBeenCalled();
+
+      const refusedOwn = publish(async () => undefined, [{ ...SHARED, userId: "u-1" }]);
+      refusedOwn.gate.enforcePerUserInstanceConnectionUse.mockReset().mockRejectedValue(new Error("own use refused"));
+      await expect(refusedOwn.result).rejects.toThrow("own use refused");
+      expect(refusedOwn.enforceConnectionUseForCall).not.toHaveBeenCalled();
+    });
+
+    it("asks the host before it looks for the saved connection", async () => {
+      const { result, nango } = publish(async () => { throw new Error("not open to this call"); }, []);
+      await expect(result).rejects.toThrow("not open to this call");
+      expect(nango.listSavedNangoConnections.mock.calls).toEqual([["linkedin", { scope: "user", userId: "u-1" }]]);
+    });
+  });
+
   it("offers only its logging setting to the Telemetry page: a save is read back, decides what is logged and keeps the accounts", async () => {
     const store: Record<string, unknown> = { linkedin: { accounts: [STORED_ACCOUNT] } };
     vi.stubGlobal("fetch", vi.fn(async () => ({
