@@ -46,12 +46,12 @@ const LINKEDIN_CONNECTOR_KEY = "linkedin";
 // ---------------------------------------------------------------------------
 
 /** The generic host connector-config KV service
- * (`@cinatra-ai/host:connector-config`) — sync, exactly the
- * `readConnectorConfigFromDatabase` / `writeConnectorConfigToDatabase` pair
- * the core client called. */
+ * (`@cinatra-ai/host:connector-config`) — sync. `update` applies a change to
+ * the row as it is stored at that moment and may run it more than once, so a
+ * change only computes. Without `update` a save fails. */
 export type LinkedInConnectorConfigSurface = {
   read<T>(connectorId: string, fallback: T): T;
-  write(connectorId: string, value: unknown): void;
+  update?(connectorId: string, change: (stored: Record<string, unknown>) => Record<string, unknown>): void;
 };
 
 /** The subset of the connector-authored `nango-system` capability surface this
@@ -361,60 +361,78 @@ export function createLinkedInApiClient(host: LinkedInApiHost) {
   }
 
   function readSettings(): LinkedInAPISettings {
-    const stored = host.config().read<LinkedInAPISettings>(LINKEDIN_CONFIG_KEY, { accounts: [] });
+    return parseSettings(host.config().read<Partial<LinkedInAPISettings>>(LINKEDIN_CONFIG_KEY, { accounts: [] }));
+  }
+
+  /** Reads any stored entry, also an empty one. `now` stands for a date that is not stored. */
+  function parseAccount(entry: LinkedInAccountConnection | null, now = nowIso()): LinkedInAccountConnection {
+    const account: Partial<LinkedInAccountConnection> = entry ?? {};
+    return {
+      id: String(account.id ?? ""),
+      memberId: String(account.memberId ?? ""),
+      name: String(account.name ?? "").trim(),
+      email: typeof account.email === "string" && account.email.trim() ? account.email.trim() : undefined,
+      accessToken: String(account.accessToken ?? "").trim(),
+      tokenExpiresAt:
+        typeof account.tokenExpiresAt === "string" && account.tokenExpiresAt.trim() ? account.tokenExpiresAt : undefined,
+      profileUrl:
+        typeof account.profileUrl === "string" && account.profileUrl.trim() ? account.profileUrl.trim() : undefined,
+      destinations: Array.isArray(account.destinations)
+        ? account.destinations
+            .filter(Boolean)
+            .map(
+              (destination): LinkedInDestination => ({
+                id: String(destination.id ?? ""),
+                type: destination.type === "organization" ? "organization" : "member",
+                name: String(destination.name ?? "").trim(),
+                urn: typeof destination.urn === "string" && destination.urn.trim() ? destination.urn.trim() : undefined,
+              }),
+            )
+            .filter((destination) => destination.id && destination.name)
+        : [],
+      createdAt: typeof account.createdAt === "string" && account.createdAt.trim() ? account.createdAt : now,
+      updatedAt: typeof account.updatedAt === "string" && account.updatedAt.trim() ? account.updatedAt : now,
+    };
+  }
+
+  /** An account that is not complete is not listed. */
+  function isComplete(account: LinkedInAccountConnection) {
+    return Boolean(account.id && account.memberId && account.name);
+  }
+
+  function parseSettings(stored: Partial<LinkedInAPISettings>): LinkedInAPISettings {
     return {
       ...readAdminOwnedSettings(stored),
       redirectUri: readStoredLinkedInRedirectUri(stored.redirectUri),
       accounts: Array.isArray(stored.accounts)
         ? stored.accounts
-            .map((account) => ({
-              id: String(account.id ?? ""),
-              memberId: String(account.memberId ?? ""),
-              name: String(account.name ?? "").trim(),
-              email: typeof account.email === "string" && account.email.trim() ? account.email.trim() : undefined,
-              accessToken: String(account.accessToken ?? "").trim(),
-              tokenExpiresAt:
-                typeof account.tokenExpiresAt === "string" && account.tokenExpiresAt.trim() ? account.tokenExpiresAt : undefined,
-              profileUrl:
-                typeof account.profileUrl === "string" && account.profileUrl.trim() ? account.profileUrl.trim() : undefined,
-              destinations: Array.isArray(account.destinations)
-                ? account.destinations
-                    .map(
-                      (destination): LinkedInDestination => ({
-                        id: String(destination.id ?? ""),
-                        type: destination.type === "organization" ? "organization" : "member",
-                        name: String(destination.name ?? "").trim(),
-                        urn: typeof destination.urn === "string" && destination.urn.trim() ? destination.urn.trim() : undefined,
-                      }),
-                    )
-                    .filter((destination) => destination.id && destination.name)
-                : [],
-              createdAt: typeof account.createdAt === "string" && account.createdAt.trim() ? account.createdAt : nowIso(),
-              updatedAt: typeof account.updatedAt === "string" && account.updatedAt.trim() ? account.updatedAt : nowIso(),
-            }))
-            .filter((account) => account.id && account.memberId && account.name)
+            .map((account) => parseAccount(account))
+            .filter(isComplete)
         : [],
       loggingEnabled: stored.loggingEnabled ?? true,
     };
   }
 
-  /** Writes the caller's accounts, logging flag and redirect URI. The client
-   * pair and the organization-posting flag are re-read from the row right
-   * before the write and never taken from the caller's snapshot: a Connect
-   * that awaits LinkedIn between its read and this write must not revert an
-   * admin save made meanwhile, nor drop the flag. */
-  function writeSettings(value: LinkedInAPISettings) {
-    const adminOwned = readAdminOwnedSettings(
-      host.config().read<Partial<LinkedInAPISettings>>(LINKEDIN_CONFIG_KEY, {}),
-    );
-    host.config().write(LINKEDIN_CONFIG_KEY, {
-      clientId: adminOwned.clientId,
-      clientSecret: adminOwned.clientSecret,
-      organizationPosting: adminOwned.organizationPosting,
-      accounts: value.accounts,
-      loggingEnabled: value.loggingEnabled,
-      redirectUri: value.redirectUri,
-    });
+  /** Answers how to change settings on the row as it is stored at that moment;
+   * the settings beside the changed ones stay. A save that calls LinkedIn or
+   * Nango takes this first, so a host without `update` refuses it at once. */
+  function settingsChanger() {
+    const config = host.config();
+    if (typeof config.update !== "function") {
+      throw new Error(
+        "The LinkedIn settings were not saved: this version of Cinatra cannot change one setting. Update Cinatra.",
+      );
+    }
+    return (
+      change: (
+        accounts: LinkedInAccountConnection[],
+        stored: Partial<LinkedInAPISettings>,
+      ) => Partial<LinkedInAPISettings>,
+    ) =>
+      config.update?.(LINKEDIN_CONFIG_KEY, (stored) => ({
+        ...stored,
+        ...change(Array.isArray(stored.accounts) ? (stored.accounts as LinkedInAccountConnection[]) : [], stored),
+      }));
   }
 
   async function fetchLinkedInJson<T>(url: string, accessToken: string) {
@@ -651,36 +669,41 @@ export function createLinkedInApiClient(host: LinkedInApiHost) {
     }
   }
 
+  /** Asks LinkedIn for the member's company pages and answers how to merge them
+   * with the stored ones: a page LinkedIn gave no answer for stays as stored. */
   async function listAuthorizedOrganizationDestinations(input: {
     accessToken: string;
     memberId: string;
-    storedOrganizations: LinkedInDestination[];
-  }): Promise<LinkedInDestination[]> {
+  }): Promise<(storedOrganizations: LinkedInDestination[]) => LinkedInDestination[]> {
     const administeredOrganizations = await listManagedOrganizationDestinations(input.accessToken);
     if (administeredOrganizations === null) {
-      return input.storedOrganizations;
+      return (storedOrganizations) => storedOrganizations;
     }
 
     const memberUrn = buildMemberUrn(input.memberId);
-    const authorizedOrganizations = await Promise.all(
-      administeredOrganizations.map(async (organization) => {
-        const stored = input.storedOrganizations.find((entry) => entry.id === organization.id);
-        if (organization.type === null) {
-          return stored;
-        }
-        const approved = await memberCanCreateOrganicOrganizationPost({
-          accessToken: input.accessToken,
-          memberUrn,
-          organizationUrn: organization.urn,
-        });
-        if (approved === null) {
-          return stored;
-        }
-        return approved ? organization : undefined;
-      }),
+    const answers = await Promise.all(
+      administeredOrganizations.map(async (organization) => ({
+        organization,
+        approved:
+          organization.type === null
+            ? null
+            : await memberCanCreateOrganicOrganizationPost({
+                accessToken: input.accessToken,
+                memberUrn,
+                organizationUrn: organization.urn,
+              }),
+      })),
     );
 
-    return authorizedOrganizations.filter((entry): entry is LinkedInDestination => entry !== undefined);
+    return (storedOrganizations) =>
+      answers
+        .map(({ organization, approved }) => {
+          if (organization.type === null || approved === null) {
+            return storedOrganizations.find((entry) => entry.id === organization.id);
+          }
+          return approved ? organization : undefined;
+        })
+        .filter((entry): entry is LinkedInDestination => entry !== undefined);
   }
 
   async function getLinkedInAPISettings() {
@@ -813,17 +836,14 @@ export function createLinkedInApiClient(host: LinkedInApiHost) {
   }
 
   async function saveLinkedInLoggingSettings(enabled: boolean) {
-    const current = readSettings();
-    writeSettings({
-      ...current,
-      loggingEnabled: enabled,
-    });
+    settingsChanger()(() => ({ loggingEnabled: enabled }));
   }
 
   async function saveLinkedInAccountFromNangoConnection(input: {
     providerConfigKey: string;
     connectionId: string;
   }) {
+    const changeSettings = settingsChanger();
     const settings = readSettings();
 
     // NOT gated here (codex round-1 finding, reverting an earlier round-0
@@ -870,22 +890,12 @@ export function createLinkedInApiClient(host: LinkedInApiHost) {
       throw new Error("Unable to load the LinkedIn member profile.");
     }
 
-    const storedMember = settings.accounts.find((account) => account.memberId === memberId);
-    const destinations: LinkedInDestination[] = [
-      {
-        id: memberId,
-        type: "member",
-        name: memberName,
-      },
-      ...(await listAuthorizedOrganizationDestinations({
-        accessToken: credentials.access_token,
-        memberId,
-        storedOrganizations: storedMember?.destinations.filter((entry) => entry.type === "organization") ?? [],
-      })),
-    ];
+    const organizationsWith = await listAuthorizedOrganizationDestinations({
+      accessToken: credentials.access_token,
+      memberId,
+    });
 
     const updatedAt = nowIso();
-    const existing = settings.accounts.find((account) => account.id === input.connectionId || account.memberId === memberId);
     const accountRecord: LinkedInAccountConnection = {
       id: input.connectionId,
       memberId,
@@ -904,27 +914,41 @@ export function createLinkedInApiClient(host: LinkedInApiHost) {
             ? credentials.expires_at.toISOString()
             : undefined,
       profileUrl: undefined,
-      destinations,
-      createdAt: existing?.createdAt ?? updatedAt,
+      destinations: [],
+      createdAt: updatedAt,
       updatedAt,
     };
 
-    writeSettings({
-      ...settings,
-      accounts: [accountRecord, ...settings.accounts.filter((account) => account.id !== input.connectionId && account.memberId !== memberId)],
+    let saved = accountRecord;
+    changeSettings((accounts, stored) => {
+      const parsed = accounts.map((account) => parseAccount(account, updatedAt));
+      const isThisAccount = (account: LinkedInAccountConnection) =>
+        account.id === input.connectionId || (isComplete(account) && account.memberId === memberId);
+      const storedMember = parsed.find((account) => isComplete(account) && account.memberId === memberId);
+      saved = {
+        ...accountRecord,
+        destinations: [
+          { id: memberId, type: "member", name: memberName },
+          ...organizationsWith(storedMember?.destinations.filter((entry) => entry.type === "organization") ?? []),
+        ],
+        createdAt: storedMember?.createdAt ?? updatedAt,
+      };
+      return {
+        // A flag that is no boolean does not stay on the row.
+        organizationPosting: stored.organizationPosting === true,
+        accounts: [saved, ...accounts.filter((_, index) => !isThisAccount(parsed[index]))],
+      };
     });
 
-    return accountRecord;
+    return saved;
   }
 
   async function deleteLinkedInAccount(accountId: string) {
-    const current = readSettings();
+    const changeSettings = settingsChanger();
     await host.nango().deleteNangoConnection(linkedinProviderConfigKey(), accountId);
     await host.nango().removeNangoConnectionRecord(LINKEDIN_CONNECTOR_KEY, accountId);
-    writeSettings({
-      ...current,
-      accounts: current.accounts.filter((account) => account.id !== accountId),
-    });
+    // The connection is gone by now, so the entry goes too, whatever the other entries hold.
+    changeSettings((accounts) => ({ accounts: accounts.filter((account) => String(account?.id ?? "") !== accountId) }));
   }
 
   async function publishLinkedInPost(input: {

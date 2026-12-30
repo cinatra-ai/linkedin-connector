@@ -50,8 +50,8 @@ function buildNango(overrides: Record<string, unknown> = {}) {
 function buildConfig(store: Record<string, unknown>) {
   return {
     read: vi.fn(<T,>(key: string, fallback: T): T => (store[key] as T) ?? fallback),
-    write: vi.fn((key: string, value: unknown) => {
-      store[key] = value;
+    update: vi.fn((key: string, change: (stored: Record<string, unknown>) => Record<string, unknown>) => {
+      store[key] = change({ ...(store[key] as Record<string, unknown>) });
     }),
   };
 }
@@ -218,7 +218,7 @@ describe("register(ctx) — provider registrations + deps binding (cinatra#975 W
       materializer.materialize({ ...linkedInInput, scope: "user", userId: "user-1" }),
     ).resolves.toEqual({ handled: true });
     expect(nango.getNangoConnection).not.toHaveBeenCalled();
-    expect(config.write).not.toHaveBeenCalled();
+    expect(config.update).not.toHaveBeenCalled();
     expect(store.linkedin.accounts).toEqual([]);
   });
 
@@ -248,7 +248,7 @@ describe("register(ctx) — provider registrations + deps binding (cinatra#975 W
       materializer.materialize({ ...linkedInInput, connectorKey: "github" }),
     ).resolves.toEqual({ handled: false });
     expect(resolveProviders).not.toHaveBeenCalled();
-    expect(config.write).not.toHaveBeenCalled();
+    expect(config.update).not.toHaveBeenCalled();
   });
 
   it("propagates a missing Nango access token error without writing config", async () => {
@@ -259,7 +259,7 @@ describe("register(ctx) — provider registrations + deps binding (cinatra#975 W
     await expect(materializer.materialize(linkedInInput)).rejects.toThrow(
       "Unable to load the LinkedIn access token from Nango.",
     );
-    expect(config.write).not.toHaveBeenCalled();
+    expect(config.update).not.toHaveBeenCalled();
   });
 
   it("updates the same account and preserves its creation time on a second save", async () => {

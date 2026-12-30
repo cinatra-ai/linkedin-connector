@@ -6,6 +6,7 @@ project's merged pull request and release-tag history.
 ## Unreleased
 
 - Added: `linkedin_post_publish` can publish with a saved account that is not the own one, such as one its owner has shared, when the host allows the call to use it. The host needs `enforceConnectionUseForCall`; without it the account is not found, as before.
+- Fixed: a save of one setting or one account keeps the settings and accounts beside it as they are stored at that moment. This needs a Cinatra version whose settings service has `update`.
 - Added: the connector offers its API logging setting under the capability `llm-provider-surface`, so the host's Telemetry page can switch it.
 - Fixed: `linkedin_post_publish` says whether the post went out. A failure before the post, and a refusal by LinkedIn, are thrown as a refusal; an answer that leaves it open is an error that says that the post may be out.
 - Fixed: a post with an empty field is refused on every road before anything goes out, not only by the tool.
